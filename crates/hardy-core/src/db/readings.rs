@@ -76,6 +76,44 @@ impl Database {
         Ok(log)
     }
 
+    /// Every gym's newest reading, by gym; gyms without one are left out.
+    /// Repair's zero anchors are not readings, as for `get_latest_record`.
+    #[tracing::instrument(skip_all, fields(db.operation = "latest_readings_all"))]
+    pub async fn latest_readings_all(&self) -> Result<Vec<(GymId, OccupancyLog)>> {
+        let rows = sqlx::query!(
+            r#"
+            SELECT DISTINCT ON (gym_id)
+                gym_id as "gym_id!",
+                id as "id!",
+                timestamp as "timestamp!",
+                percentage as "percentage!",
+                source as "source!: DataSource"
+            FROM occupancy_logs
+            WHERE source <> $1
+            ORDER BY gym_id, timestamp DESC
+            "#,
+            DataSource::Boundary.as_str()
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("Failed to fetch every gym's latest reading")?;
+        rows.into_iter()
+            .map(|row| {
+                let gym = GymId::new(row.gym_id)
+                    .with_context(|| format!("invalid gym id {} in readings", row.gym_id))?;
+                Ok((
+                    gym,
+                    OccupancyLog {
+                        id: row.id,
+                        timestamp: row.timestamp,
+                        percentage: row.percentage,
+                        source: row.source,
+                    },
+                ))
+            })
+            .collect()
+    }
+
     /// Time of the oldest reading taken or derived from a reading; repair's
     /// zero anchors do not count. `None` while there is none.
     #[tracing::instrument(skip_all, fields(db.operation = "first_reading_time", %gym))]
