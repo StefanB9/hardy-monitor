@@ -82,13 +82,16 @@ hardy-monitor/                         (workspace root)
 │   │   │                              time via a lease row (works through poolers); waits for the
 │   │   │                              daemon's migrations)
 │   │   └── src/
-│   │       ├── main.rs                Startup (schema wait, lock, history backfill) and the minute loop:
-│   │       │                          nightly run, quarter-hour publishing
+│   │       ├── main.rs                Startup (schema wait, lock, a service per gym) and the minute loop:
+│   │       │                          nightly runs, quarter-hour publishing
+│   │       ├── gyms.rs                A forecasting service per gym; one runs (nightly run or backfill)
+│   │       │                          at a time
 │   │       ├── args.rs                Command line: shared options plus --backfill
 │   │       ├── lease.rs               Lease holder id, renewal tracking (stop when lost)
 │   │       ├── forecasts.rs           Live forecasts every quarter hour while open, hourly accuracy log
-│   │       ├── status.rs              Status line between runs
-│   │       ├── progress.rs            Terminal progress bars (indicatif); log lines above the bars
+│   │       ├── status.rs              Status line between runs: busy gym, models per gym
+│   │       ├── progress.rs            Terminal progress bars (indicatif), labelled with the gym; log lines
+│   │       │                          above the bars
 │   │       └── logging.rs             tracing setup (rotated file; console with --console / debug)
 │   │
 │   └── hardy-gui/                     (binary + library — iced desktop GUI)

@@ -2,34 +2,25 @@
 
 use chrono::{DateTime, DurationRound, TimeDelta, Utc};
 use hardy_core::{Tz, schedule::GymSchedule};
-use hardy_ml::service::ForecastService;
 
-use crate::forecasts::should_publish;
+use crate::{
+    forecasts::should_publish,
+    gyms::{Activity, Forecasters, GymForecaster},
+};
 
-/// The status line for `service` at `now`.
-pub(crate) fn line(
-    service: &ForecastService,
-    schedule: &GymSchedule,
-    now: DateTime<Utc>,
-) -> String {
-    let activity = if service.is_backfilling() {
-        Some(BACKFILLING)
-    } else if service.is_running() {
-        Some(RUNNING)
-    } else {
-        None
-    };
+/// The status line for `forecasters` at `now`.
+pub(crate) fn line(forecasters: &Forecasters, tz: Tz, now: DateTime<Utc>) -> String {
+    let models: Vec<(&str, usize)> = forecasters
+        .iter()
+        .map(|g| (g.key(), g.service().fitted_count()))
+        .collect();
     describe(
-        activity,
-        service.last_run_at(),
-        service.fitted_count(),
-        next_publish(schedule, now),
-        schedule.timezone(),
+        forecasters.activity(),
+        &models,
+        earliest_publish(forecasters.iter().map(GymForecaster::schedule), now),
+        tz,
     )
 }
-
-const RUNNING: &str = "forecast run in progress";
-const BACKFILLING: &str = "history backfill in progress";
 
 /// The next quarter hour after `now` at which forecasts are published.
 fn next_publish(schedule: &GymSchedule, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
@@ -41,29 +32,48 @@ fn next_publish(schedule: &GymSchedule, now: DateTime<Utc>) -> Option<DateTime<U
         .find(|&slot| should_publish(schedule, slot))
 }
 
-/// The status line; `activity` is the long job in progress, if any.
+/// The next quarter hour after `now` at which any gym publishes.
+fn earliest_publish<'a>(
+    schedules: impl IntoIterator<Item = &'a GymSchedule>,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    schedules
+        .into_iter()
+        .filter_map(|schedule| next_publish(schedule, now))
+        .min()
+}
+
+/// The status line: the busy gym, if any, then each gym's fitted models
+/// (by key) and the next forecasts.
 fn describe(
-    activity: Option<&str>,
-    last_run: Option<DateTime<Utc>>,
-    fitted: usize,
+    activity: Option<(&str, Activity)>,
+    models: &[(&str, usize)],
     next: Option<DateTime<Utc>>,
     tz: Tz,
 ) -> String {
-    let mut parts = Vec::with_capacity(4);
-    if let Some(activity) = activity {
-        parts.push(activity.to_string());
+    let mut parts = Vec::with_capacity(3);
+    if let Some((gym, activity)) = activity {
+        let what = match activity {
+            Activity::Run => "forecast run in progress",
+            Activity::Backfill => "history backfill in progress",
+        };
+        parts.push(format!("{gym}: {what}"));
     }
-    parts.push(if fitted == 0 {
-        "no models fitted yet".to_string()
+    let fitted: Vec<String> = models
+        .iter()
+        .map(|(key, n)| {
+            if *n == 0 {
+                format!("{key} –")
+            } else {
+                format!("{key} {n}")
+            }
+        })
+        .collect();
+    parts.push(if fitted.is_empty() {
+        "models: none".to_string()
     } else {
-        format!("{fitted} models fitted")
+        format!("models: {}", fitted.join(", "))
     });
-    if activity.is_none() {
-        parts.push(last_run.map_or_else(
-            || "no run yet".to_string(),
-            |t| format!("last run {}", t.with_timezone(&tz).format("%a %H:%M")),
-        ));
-    }
     if let Some(next) = next {
         parts.push(format!(
             "next forecasts {}",
@@ -112,31 +122,41 @@ mod tests {
     }
 
     #[test]
-    fn test_describe_idle_and_running() -> Result<()> {
+    fn test_describe_idle_and_busy() -> Result<()> {
         let tz = GymSchedule::default().timezone();
-        let idle = describe(
-            None,
-            Some(berlin(17, 23, 36)?),
-            46,
-            Some(berlin(18, 10, 30)?),
-            tz,
-        );
+        let gyms = [("ffb", 46), ("gauting", 0), ("thegym", 3)];
+        let idle = describe(None, &gyms, Some(berlin(18, 10, 30)?), tz);
         assert_eq!(
             idle,
-            "46 models fitted · last run Mon 23:36 · next forecasts 10:30"
+            "models: ffb 46, gauting –, thegym 3 · next forecasts 10:30"
         );
-        let first = describe(None, None, 0, None, tz);
-        assert_eq!(first, "no models fitted yet · no run yet");
-        let running = describe(Some(RUNNING), None, 0, Some(berlin(18, 10, 30)?), tz);
+        let running = describe(Some(("Gauting", Activity::Run)), &gyms, None, tz);
         assert_eq!(
             running,
-            "forecast run in progress · no models fitted yet · next forecasts 10:30"
+            "Gauting: forecast run in progress · models: ffb 46, gauting –, thegym 3"
         );
-        let backfilling = describe(Some(BACKFILLING), None, 3, None, tz);
+        let backfilling = describe(Some(("FFB", Activity::Backfill)), &[], None, tz);
         assert_eq!(
             backfilling,
-            "history backfill in progress · 3 models fitted"
+            "FFB: history backfill in progress · models: none"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn test_next_publish_of_several_gyms_is_the_earliest() -> Result<()> {
+        let weekday = GymSchedule::default();
+        let always = GymSchedule::with_hours(
+            weekday.timezone(),
+            hardy_core::config::ScheduleHours::ALL_DAY,
+            hardy_core::config::ScheduleHours::ALL_DAY,
+        );
+        let night = berlin(17, 23, 30)?;
+        assert_eq!(
+            earliest_publish([&weekday, &always], night),
+            Some(berlin(17, 23, 45)?)
+        );
+        assert_eq!(earliest_publish([], night), None);
         Ok(())
     }
 }

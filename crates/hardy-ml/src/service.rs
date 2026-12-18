@@ -118,7 +118,7 @@ impl ForecastService {
     }
 
     /// Loads stored fits, intervals and the selection from the last run.
-    #[tracing::instrument(skip_all)]
+    #[tracing::instrument(skip_all, fields(gym = %self.gym))]
     pub async fn load(&mut self, db: &Database) -> Result<()> {
         for record in db.model_records(self.gym).await? {
             if let Some(id) = ModelId::from_key(&record.model) {

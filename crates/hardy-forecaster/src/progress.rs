@@ -5,7 +5,7 @@
 use std::{
     collections::HashMap,
     io::{self, Write},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -62,24 +62,31 @@ impl Terminal {
 
 fn bar_style() -> ProgressStyle {
     ProgressStyle::with_template(
-        "  {prefix:<14} [{bar:30.cyan/blue}] {pos:>4}/{len:4} {elapsed_precise} · ETA {eta}",
+        "  {prefix:<30} [{bar:30.cyan/blue}] {pos:>4}/{len:4} {elapsed_precise} · ETA {eta}",
     )
     .unwrap_or_else(|_| ProgressStyle::default_bar())
     .progress_chars("=> ")
 }
 
-impl Progress for Terminal {
-    fn start(&self, stage: Stage, total: usize) {
+impl Terminal {
+    /// A bar for `stage` showing `label`, replacing the stage's old bar.
+    fn start_labeled(&self, stage: Stage, total: usize, label: String) {
         let bar = self
             .multi
             .add(ProgressBar::new(u64::try_from(total).unwrap_or(u64::MAX)));
         bar.set_style(bar_style());
-        bar.set_prefix(stage.label());
+        bar.set_prefix(label);
         if let Ok(mut bars) = self.bars.lock()
             && let Some(old) = bars.insert(stage, bar)
         {
             old.finish_and_clear();
         }
+    }
+}
+
+impl Progress for Terminal {
+    fn start(&self, stage: Stage, total: usize) {
+        self.start_labeled(stage, total, stage.label().to_string());
     }
 
     fn advance(&self, stage: Stage) {
@@ -109,6 +116,37 @@ impl Terminal {
                 self.multi.remove(&bar);
             }
         }
+    }
+}
+
+/// One gym's progress: the terminal's bars, labelled with the gym. Only
+/// one gym runs at a time, so the bars stay keyed by stage.
+pub(crate) struct GymProgress {
+    gym: String,
+    terminal: Arc<Terminal>,
+}
+
+impl GymProgress {
+    pub(crate) fn new(gym: &str, terminal: Arc<Terminal>) -> Self {
+        Self {
+            gym: gym.to_string(),
+            terminal,
+        }
+    }
+}
+
+impl Progress for GymProgress {
+    fn start(&self, stage: Stage, total: usize) {
+        self.terminal
+            .start_labeled(stage, total, format!("{} · {}", self.gym, stage.label()));
+    }
+
+    fn advance(&self, stage: Stage) {
+        self.terminal.advance(stage);
+    }
+
+    fn finish(&self, stage: Stage) {
+        self.terminal.finish(stage);
     }
 }
 
@@ -182,6 +220,20 @@ mod tests {
         terminal.finish(Stage::SharedFits);
         terminal.status("waiting".to_string());
         terminal.close();
+        Ok(())
+    }
+
+    #[test]
+    fn test_gym_progress_names_the_gym_on_its_bars() -> Result<()> {
+        let terminal = Arc::new(terminal());
+        let gauting = GymProgress::new("Gauting", Arc::clone(&terminal));
+        gauting.start(Stage::Backtest, 4);
+        gauting.advance(Stage::Backtest);
+        let bar = terminal.bar(Stage::Backtest).context("backtest bar")?;
+        assert_eq!(bar.prefix(), "Gauting · Backtest days");
+        assert_eq!(bar.position(), 1);
+        gauting.finish(Stage::Backtest);
+        assert!(bar.is_finished());
         Ok(())
     }
 
