@@ -75,7 +75,7 @@ async fn run(config: &AppConfig, terminal: &Arc<Terminal>, backfill: bool) -> Re
     let mut keeper = lease::Keeper::new(Utc::now());
     tracing::info!(holder = lease.holder(), "forecaster lease claimed");
 
-    let schedule = GymSchedule::new(&config.schedule);
+    let schedule = config.primary_gym()?.schedule(config.schedule.timezone);
     let log_hours = u32::try_from(config.ml.prediction_horizon_hours)
         .context("ml.prediction_horizon_hours out of range")?;
     let progress: Arc<dyn Progress> = terminal.clone();

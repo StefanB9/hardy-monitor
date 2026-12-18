@@ -21,6 +21,12 @@ impl LocalTime {
     /// `00:00`, the start of the day.
     pub const MIDNIGHT: Self = Self(0);
 
+    /// `hour:minute` for compile-time defaults; the caller guarantees a
+    /// valid time (checked by the defaults' tests).
+    pub(super) const fn fixed(hour: u16, minute: u16) -> Self {
+        Self(hour * 60 + minute)
+    }
+
     /// `hour:minute`; `24:00` is the only time with hour 24.
     pub fn new(hour: u32, minute: u32) -> Result<Self, AppError> {
         if minute >= 60 || hour > 24 || (hour == 24 && minute > 0) {
@@ -91,6 +97,18 @@ impl ScheduleHours {
         open: LocalTime::MIDNIGHT,
         close: LocalTime::END_OF_DAY,
     };
+    /// 06:00–23:00, Fürstenfeldbruck's weekday hours.
+    pub(crate) const DEFAULT_WEEKDAY: Self =
+        Self::fixed(LocalTime::fixed(6, 0), LocalTime::fixed(23, 0));
+    /// 09:00–21:00, Fürstenfeldbruck's weekend and holiday hours.
+    pub(crate) const DEFAULT_WEEKEND: Self =
+        Self::fixed(LocalTime::fixed(9, 0), LocalTime::fixed(21, 0));
+
+    /// Hours for compile-time defaults; the caller guarantees
+    /// `open < close` (checked by the defaults' tests).
+    pub(super) const fn fixed(open: LocalTime, close: LocalTime) -> Self {
+        Self { open, close }
+    }
 
     /// Hours from `open` to `close`; `open` must come before `close`.
     pub fn new(open: LocalTime, close: LocalTime) -> Result<Self, AppError> {
@@ -130,16 +148,15 @@ impl<'de> Deserialize<'de> for ScheduleHours {
     }
 }
 
-/// Opening hours on weekdays and weekends (holidays count as weekends).
+/// Settings shared by all gyms' opening hours.
 #[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct ScheduleConfig {
-    /// IANA timezone the gym operates in. Opening hours, holidays and all
+    /// IANA timezone the gyms operate in. Opening hours, holidays and all
     /// local-time aggregation are interpreted in this zone, so results do not
     /// depend on the timezone of the host running the binary.
     #[serde(default = "default_gym_timezone")]
     pub timezone: Tz,
-    pub weekday: ScheduleHours,
-    pub weekend: ScheduleHours,
 }
 
 fn default_gym_timezone() -> Tz {
@@ -150,14 +167,6 @@ impl Default for ScheduleConfig {
     fn default() -> Self {
         Self {
             timezone: default_gym_timezone(),
-            weekday: ScheduleHours {
-                open: LocalTime(6 * 60),
-                close: LocalTime(23 * 60),
-            },
-            weekend: ScheduleHours {
-                open: LocalTime(9 * 60),
-                close: LocalTime(21 * 60),
-            },
         }
     }
 }
@@ -241,20 +250,6 @@ close = "06:00""#,
     }
 
     #[test]
-    fn test_schedule_config_defaults() -> Result<()> {
-        let config = ScheduleConfig::default();
-        assert_eq!(
-            config.weekday,
-            ScheduleHours::new(time(6, 0)?, time(23, 0)?)?
-        );
-        assert_eq!(
-            config.weekend,
-            ScheduleHours::new(time(9, 0)?, time(21, 0)?)?
-        );
-        Ok(())
-    }
-
-    #[test]
     fn test_schedule_config_default_timezone_is_europe_berlin() {
         let config = ScheduleConfig::default();
         assert_eq!(config.timezone, chrono_tz::Europe::Berlin);
@@ -264,8 +259,6 @@ close = "06:00""#,
     fn test_schedule_config_deserialize_timezone() -> Result<()> {
         let toml_str = r#"
             timezone = "America/New_York"
-            weekday = { open = "06:00", close = "23:00" }
-            weekend = { open = "09:00", close = "21:00" }
         "#;
 
         let config: ScheduleConfig = toml::from_str(toml_str)?;
@@ -275,12 +268,7 @@ close = "06:00""#,
 
     #[test]
     fn test_schedule_config_deserialize_without_timezone_uses_default() -> Result<()> {
-        let toml_str = r#"
-            weekday = { open = "06:00", close = "23:00" }
-            weekend = { open = "09:00", close = "21:00" }
-        "#;
-
-        let config: ScheduleConfig = toml::from_str(toml_str)?;
+        let config: ScheduleConfig = toml::from_str("")?;
         assert_eq!(config.timezone, chrono_tz::Europe::Berlin);
         Ok(())
     }
@@ -289,12 +277,26 @@ close = "06:00""#,
     fn test_schedule_config_rejects_unknown_timezone() {
         let toml_str = r#"
             timezone = "Mars/Olympus_Mons"
-            weekday = { open = "06:00", close = "23:00" }
-            weekend = { open = "09:00", close = "21:00" }
         "#;
 
         let result: Result<ScheduleConfig, _> = toml::from_str(toml_str);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_schedule_config_rejects_hours_moved_to_the_gyms() {
+        // Hours used to live here; they are per gym now.
+        let old = r#"weekday = { open = "06:00", close = "23:00" }"#;
+        assert!(toml::from_str::<ScheduleConfig>(old).is_err());
+    }
+
+    #[test]
+    fn test_fixed_matches_new() -> Result<()> {
+        assert_eq!(LocalTime::fixed(22, 30), time(22, 30)?);
+        assert_eq!(LocalTime::fixed(24, 0), LocalTime::END_OF_DAY);
+        let fixed = ScheduleHours::fixed(LocalTime::fixed(6, 30), LocalTime::fixed(23, 0));
+        assert_eq!(fixed, ScheduleHours::new(time(6, 30)?, time(23, 0)?)?);
+        Ok(())
     }
 
     proptest! {

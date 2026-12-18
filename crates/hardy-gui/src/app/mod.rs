@@ -160,7 +160,10 @@ impl HardyMonitorApp {
     ) -> (Self, Task<Message>) {
         let db = Arc::new(db);
         let now = clock.now_utc();
-        let schedule = GymSchedule::new(&config.schedule);
+        let schedule = config.primary_gym().map_or_else(
+            |_| GymSchedule::default(),
+            |gym| gym.schedule(config.schedule.timezone),
+        );
         let gym_today = now.with_timezone(&schedule.timezone()).date_naive();
         let today_str = gym_today.format("%Y-%m-%d").to_string();
         let week_ago_str = (gym_today - TimeDelta::days(6))

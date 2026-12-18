@@ -58,7 +58,8 @@ async fn run(config: &AppConfig) -> Result<()> {
     let shutdown = shutdown_signal();
     tokio::pin!(shutdown);
 
-    let schedule = GymSchedule::new(&config.schedule);
+    let gym = config.primary_gym()?;
+    let schedule = gym.schedule(config.schedule.timezone);
     let alerts = AlertService::new(
         &config.notifications,
         &config.network,
@@ -85,13 +86,14 @@ async fn run(config: &AppConfig) -> Result<()> {
     };
     tracing::info!("Database connected successfully");
 
-    let api_client = GymApiClient::new(config.gym.api_url.clone(), &config.network)?;
+    let api_client = GymApiClient::new(gym.id, gym.api_url.clone(), &config.network)?;
     tracing::info!(
+        gym = %gym.key,
         timezone = %schedule.timezone(),
-        weekday_open = %config.schedule.weekday.open(),
-        weekday_close = %config.schedule.weekday.close(),
-        weekend_open = %config.schedule.weekend.open(),
-        weekend_close = %config.schedule.weekend.close(),
+        weekday_open = %gym.weekday.open(),
+        weekday_close = %gym.weekday.close(),
+        weekend_open = %gym.weekend.open(),
+        weekend_close = %gym.weekend.close(),
         "schedule configured"
     );
 

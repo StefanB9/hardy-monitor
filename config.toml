@@ -13,9 +13,6 @@ acquire_timeout_secs = 10
 # database cannot stall the daemon or the GUI.
 statement_timeout_secs = 60
 
-[gym]
-api_url = "https://portal.aidoo-online.de/workload?mandant=202300180_fuerstenfeldbruck&stud_nr=3&jsonResponse=1"
-
 [network]
 request_timeout_secs = 30
 connect_timeout_secs = 10
@@ -74,7 +71,55 @@ high_occupancy_percent = 60.0
 # (desktop, Docker/UTC server, ...).
 timezone = "Europe/Berlin"
 
-# Gym-local "HH:MM"; "24:00" closes at midnight, "00:00"–"24:00" never closes.
-# Holidays use the weekend hours.
+# The gyms to follow. Listing any [[gyms]] replaces the whole default list.
+#   id      the endpoint's stud_nr (the API reports it back as "gym")
+#   key     short name for phone commands: lowercase letters and digits
+#   hours   gym-local "HH:MM"; "24:00" closes at midnight, "00:00"–"24:00"
+#           never closes. Holidays use the weekend hours.
+[[gyms]]
+id = 1
+key = "greifenberg"
+name = "Greifenberg"
+api_url = "https://portal.aidoo-online.de/workload?mandant=202300178_greifenberg&stud_nr=1&jsonResponse=1"
+weekday = { open = "06:30", close = "23:00" }
+weekend = { open = "09:00", close = "21:00" }
+
+[[gyms]]
+id = 2
+key = "landsberg"
+name = "Landsberg"
+api_url = "https://portal.aidoo-online.de/workload?mandant=202300182_landsberg&stud_nr=2&jsonResponse=1"
 weekday = { open = "06:00", close = "23:00" }
 weekend = { open = "09:00", close = "21:00" }
+
+[[gyms]]
+id = 3
+key = "ffb"
+name = "Fürstenfeldbruck"
+api_url = "https://portal.aidoo-online.de/workload?mandant=202300180_fuerstenfeldbruck&stud_nr=3&jsonResponse=1"
+weekday = { open = "06:00", close = "23:00" }
+weekend = { open = "09:00", close = "21:00" }
+
+[[gyms]]
+id = 4
+key = "gauting"
+name = "Gauting"
+api_url = "https://portal.aidoo-online.de/workload?mandant=202300183_gauting&stud_nr=4&jsonResponse=1"
+weekday = { open = "06:00", close = "22:30" }
+weekend = { open = "06:00", close = "21:00" }
+
+[[gyms]]
+id = 5
+key = "thegym"
+name = "FFB \"The Gym\""
+api_url = "https://portal.aidoo-online.de/workload?mandant=202300181_thegym&stud_nr=5&jsonResponse=1"
+weekday = { open = "00:00", close = "24:00" }
+weekend = { open = "00:00", close = "24:00" }
+
+[[gyms]]
+id = 6
+key = "germering"
+name = "Germering"
+api_url = "https://portal.aidoo-online.de/workload?mandant=202400017_germering&stud_nr=6&jsonResponse=1"
+weekday = { open = "06:00", close = "24:00" }
+weekend = { open = "06:00", close = "24:00" }

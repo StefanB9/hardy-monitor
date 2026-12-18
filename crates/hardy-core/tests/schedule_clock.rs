@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use hardy_core::{
     Clock, MockClock,
-    config::{LocalTime, ScheduleConfig, ScheduleHours},
+    config::{LocalTime, ScheduleHours},
     schedule::GymSchedule,
 };
 
@@ -22,12 +22,11 @@ fn create_test_schedule(
             LocalTime::new(close, 0)?,
         )?)
     };
-    let config = ScheduleConfig {
-        timezone: chrono_tz::Europe::Berlin,
-        weekday: hours(weekday_open, weekday_close)?,
-        weekend: hours(weekend_open, weekend_close)?,
-    };
-    Ok(GymSchedule::new(&config))
+    Ok(GymSchedule::with_hours(
+        chrono_tz::Europe::Berlin,
+        hours(weekday_open, weekday_close)?,
+        hours(weekend_open, weekend_close)?,
+    ))
 }
 
 #[test]

@@ -16,11 +16,6 @@ pub struct GymSchedule {
 }
 
 impl GymSchedule {
-    /// Schedule from the configured hours and timezone.
-    pub fn new(config: &ScheduleConfig) -> Self {
-        Self::with_hours(config.timezone, config.weekday, config.weekend)
-    }
-
     /// Schedule with the given weekday and weekend (and holiday) hours.
     pub fn with_hours(timezone: Tz, weekday: ScheduleHours, weekend: ScheduleHours) -> Self {
         Self {
@@ -73,8 +68,14 @@ impl GymSchedule {
 }
 
 impl Default for GymSchedule {
+    /// Fürstenfeldbruck's hours (06:00–23:00, weekends 09:00–21:00) in the
+    /// default timezone.
     fn default() -> Self {
-        Self::new(&ScheduleConfig::default())
+        Self::with_hours(
+            ScheduleConfig::default().timezone,
+            ScheduleHours::DEFAULT_WEEKDAY,
+            ScheduleHours::DEFAULT_WEEKEND,
+        )
     }
 }
 
@@ -119,15 +120,14 @@ mod tests {
     }
 
     #[test]
-    fn test_schedule_new_uses_configured_timezone() {
-        let config = ScheduleConfig {
-            timezone: chrono_tz::America::New_York,
-            ..ScheduleConfig::default()
-        };
-        assert_eq!(
-            GymSchedule::new(&config).timezone(),
-            chrono_tz::America::New_York
+    fn test_schedule_with_hours_uses_the_timezone() {
+        let schedule = GymSchedule::default();
+        let other = GymSchedule::with_hours(
+            chrono_tz::America::New_York,
+            schedule.weekday,
+            schedule.weekend,
         );
+        assert_eq!(other.timezone(), chrono_tz::America::New_York);
     }
 
     #[test]
@@ -152,11 +152,12 @@ mod tests {
 
     #[test]
     fn test_is_open_respects_configured_timezone() {
-        let config = ScheduleConfig {
-            timezone: chrono_tz::America::New_York,
-            ..ScheduleConfig::default()
-        };
-        let schedule = GymSchedule::new(&config);
+        let default = GymSchedule::default();
+        let schedule = GymSchedule::with_hours(
+            chrono_tz::America::New_York,
+            default.weekday,
+            default.weekend,
+        );
         // EDT = UTC-4: 10:30 UTC is 06:30 local, 09:30 UTC is 05:30 local.
         assert!(schedule.is_open(&make_utc(2024, 7, 15, 10, 30)));
         assert!(!schedule.is_open(&make_utc(2024, 7, 15, 9, 30)));
