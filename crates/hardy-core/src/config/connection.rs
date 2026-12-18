@@ -1,4 +1,4 @@
-//! Database, gym API and network settings.
+//! Database and network settings.
 
 use serde::Deserialize;
 
@@ -44,12 +44,6 @@ pub(super) fn default_acquire_timeout_secs() -> u64 {
 
 pub(super) fn default_statement_timeout_secs() -> u64 {
     60
-}
-
-/// Where the gym's occupancy API is.
-#[derive(Debug, Deserialize, Clone)]
-pub struct GymConfig {
-    pub api_url: String,
 }
 
 /// HTTP timeouts for the gym API and ntfy.

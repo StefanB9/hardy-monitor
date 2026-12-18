@@ -29,6 +29,7 @@ async fn test_get_averages_range() -> Result<()> {
     for i in 0..3i64 {
         tdb.db
             .insert_record(
+                common::GYM,
                 base_time - Duration::minutes(i * 10),
                 30.0 + (i as f64) * 10.0,
             )
@@ -39,6 +40,7 @@ async fn test_get_averages_range() -> Result<()> {
     let averages = tdb
         .db
         .get_averages_range(
+            common::GYM,
             base_time - Duration::hours(1),
             base_time + Duration::hours(1),
             Berlin,
@@ -70,7 +72,7 @@ async fn bucket_averages(
 ) -> Result<Vec<(i32, i32, f64)>> {
     Ok(tdb
         .db
-        .get_averages_range(start, end, tz)
+        .get_averages_range(common::GYM, start, end, tz)
         .await
         .context("averages query should succeed")?
         .into_iter()
@@ -84,7 +86,7 @@ async fn test_get_averages_range_buckets_by_gym_local_hour() -> Result<()> {
 
     // Saturday 10:30 UTC is 12:30 CEST in the gym.
     tdb.db
-        .insert_record(utc(2024, 6, 15, 10, 30)?, 42.0)
+        .insert_record(common::GYM, utc(2024, 6, 15, 10, 30)?, 42.0)
         .await
         .context("insert should succeed")?;
 
@@ -107,11 +109,11 @@ async fn test_get_averages_range_merges_same_local_hour_across_dst() -> Result<(
 
     // Both are Mondays at 10:15 gym-local time: CET (UTC+1) and CEST (UTC+2).
     tdb.db
-        .insert_record(utc(2024, 1, 15, 9, 15)?, 20.0)
+        .insert_record(common::GYM, utc(2024, 1, 15, 9, 15)?, 20.0)
         .await
         .context("insert should succeed")?;
     tdb.db
-        .insert_record(utc(2024, 7, 15, 8, 15)?, 40.0)
+        .insert_record(common::GYM, utc(2024, 7, 15, 8, 15)?, 40.0)
         .await
         .context("insert should succeed")?;
 
@@ -134,7 +136,7 @@ async fn test_get_averages_range_local_weekday_rolls_over_at_local_midnight() ->
 
     // Sunday 22:30 UTC is already Monday 00:30 CEST.
     tdb.db
-        .insert_record(utc(2024, 6, 16, 22, 30)?, 5.0)
+        .insert_record(common::GYM, utc(2024, 6, 16, 22, 30)?, 5.0)
         .await
         .context("insert should succeed")?;
 
@@ -157,7 +159,7 @@ async fn test_get_averages_range_respects_requested_timezone() -> Result<()> {
 
     // Saturday 10:30 UTC is 06:30 EDT.
     tdb.db
-        .insert_record(utc(2024, 6, 15, 10, 30)?, 42.0)
+        .insert_record(common::GYM, utc(2024, 6, 15, 10, 30)?, 42.0)
         .await
         .context("insert should succeed")?;
 
@@ -181,13 +183,23 @@ async fn test_get_averages_range_ignores_repair_boundary_rows() -> Result<()> {
     // Saturday 21:00 CEST closing: a measured 40% at 20:30, plus repair's
     // artificial 0% boundary entry at 21:00 and an interpolated value.
     tdb.db
-        .insert_record(utc(2024, 6, 15, 18, 30)?, 40.0)
+        .insert_record(common::GYM, utc(2024, 6, 15, 18, 30)?, 40.0)
         .await?;
     tdb.db
-        .insert_with_source(utc(2024, 6, 15, 19, 0)?, 0.0, DataSource::Boundary)
+        .insert_with_source(
+            common::GYM,
+            utc(2024, 6, 15, 19, 0)?,
+            0.0,
+            DataSource::Boundary,
+        )
         .await?;
     tdb.db
-        .insert_with_source(utc(2024, 6, 15, 18, 31)?, 20.0, DataSource::Interpolated)
+        .insert_with_source(
+            common::GYM,
+            utc(2024, 6, 15, 18, 31)?,
+            20.0,
+            DataSource::Interpolated,
+        )
         .await?;
 
     let buckets = bucket_averages(
@@ -211,12 +223,17 @@ async fn test_get_averages_range_counts_distinct_local_days() -> Result<()> {
     // readings on the first day, one on the second.
     for (day, minute) in [(17, 0), (17, 10), (17, 20), (24, 0)] {
         tdb.db
-            .insert_record(utc(2024, 6, day, 8, minute)?, 30.0)
+            .insert_record(common::GYM, utc(2024, 6, day, 8, minute)?, 30.0)
             .await?;
     }
     let averages = tdb
         .db
-        .get_averages_range(utc(2024, 6, 16, 0, 0)?, utc(2024, 6, 30, 0, 0)?, Berlin)
+        .get_averages_range(
+            common::GYM,
+            utc(2024, 6, 16, 0, 0)?,
+            utc(2024, 6, 30, 0, 0)?,
+            Berlin,
+        )
         .await?;
     tdb.cleanup().await;
 
@@ -233,14 +250,21 @@ async fn test_get_averages_range_spread_is_between_days() -> Result<()> {
     // on the second.
     for (day, minute, pct) in [(17, 0, 20.0), (17, 10, 30.0), (24, 0, 35.0)] {
         tdb.db
-            .insert_record(utc(2024, 6, day, 8, minute)?, pct)
+            .insert_record(common::GYM, utc(2024, 6, day, 8, minute)?, pct)
             .await?;
     }
     // Tuesday 10:xx, seen once.
-    tdb.db.insert_record(utc(2024, 6, 18, 8, 0)?, 12.0).await?;
+    tdb.db
+        .insert_record(common::GYM, utc(2024, 6, 18, 8, 0)?, 12.0)
+        .await?;
     let averages = tdb
         .db
-        .get_averages_range(utc(2024, 6, 16, 0, 0)?, utc(2024, 6, 30, 0, 0)?, Berlin)
+        .get_averages_range(
+            common::GYM,
+            utc(2024, 6, 16, 0, 0)?,
+            utc(2024, 6, 30, 0, 0)?,
+            Berlin,
+        )
         .await?;
     tdb.cleanup().await;
 

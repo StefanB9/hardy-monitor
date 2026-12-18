@@ -19,6 +19,7 @@ use std::{
 use chrono::{DateTime, TimeDelta, Utc};
 pub(crate) use data_tab::TABLE_ID as DATA_TABLE_ID;
 use hardy_core::{
+    GymId,
     accuracy::AccuracySummary,
     alert::AlertRules,
     analytics::{DayAnalysis, Insight, OccupancyStats, SlotRange, TrendDirection},
@@ -131,6 +132,8 @@ struct UiState {
 /// The desktop application.
 pub struct HardyMonitorApp {
     db: Arc<Database>,
+    /// The gym every view shows.
+    gym: GymId,
     config: Arc<AppConfig>,
     schedule: GymSchedule,
     clock: Arc<dyn Clock>,
@@ -160,7 +163,10 @@ impl HardyMonitorApp {
     ) -> (Self, Task<Message>) {
         let db = Arc::new(db);
         let now = clock.now_utc();
-        let schedule = GymSchedule::new(&config.schedule);
+        let (gym, schedule) = config.primary_gym().map_or_else(
+            |_| (GymId::FUERSTENFELDBRUCK, GymSchedule::default()),
+            |gym| (gym.id, gym.schedule(config.schedule.timezone)),
+        );
         let gym_today = now.with_timezone(&schedule.timezone()).date_naive();
         let today_str = gym_today.format("%Y-%m-%d").to_string();
         let week_ago_str = (gym_today - TimeDelta::days(6))
@@ -171,6 +177,7 @@ impl HardyMonitorApp {
         let grace = TimeDelta::minutes(i64::from(config.notifications.opening_grace_minutes));
         let app = Self {
             db,
+            gym,
             schedule,
             clock,
             notifier,

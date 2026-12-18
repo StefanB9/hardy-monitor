@@ -5,6 +5,7 @@ use serde::Deserialize;
 use crate::{
     config::NetworkConfig,
     error::{AppError, NetworkErrorKind},
+    gym::GymId,
 };
 
 /// Occupancy as reported by the gym API.
@@ -37,17 +38,19 @@ impl GymResponse {
     }
 }
 
-/// HTTP client for the gym's occupancy endpoint.
+/// HTTP client for one gym's occupancy endpoint.
 #[derive(Clone, Debug)]
 pub struct GymApiClient {
     client: reqwest::Client,
+    gym: GymId,
     url: String,
 }
 
 impl GymApiClient {
-    /// Builds a client for `url` with the configured timeouts.
-    #[tracing::instrument(skip_all)]
-    pub fn new(url: String, network_config: &NetworkConfig) -> Result<Self, AppError> {
+    /// Builds a client for `gym`'s endpoint at `url` with the configured
+    /// timeouts.
+    #[tracing::instrument(skip_all, fields(gym = %gym))]
+    pub fn new(gym: GymId, url: String, network_config: &NetworkConfig) -> Result<Self, AppError> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(network_config.request_timeout_secs))
             .connect_timeout(Duration::from_secs(network_config.connect_timeout_secs))
@@ -57,11 +60,16 @@ impl GymApiClient {
                 kind: NetworkErrorKind::Unknown,
             })?;
 
-        Ok(Self { client, url })
+        Ok(Self { client, gym, url })
     }
 
-    /// Fetches and validates the current occupancy.
-    #[tracing::instrument(skip_all, fields(url = %self.url, http.status_code = tracing::field::Empty))]
+    /// The gym this client fetches.
+    pub fn gym(&self) -> GymId {
+        self.gym
+    }
+
+    /// Fetches the current occupancy and checks that it is this gym's.
+    #[tracing::instrument(skip_all, fields(gym = %self.gym, url = %self.url, http.status_code = tracing::field::Empty))]
     pub async fn fetch_occupancy(&self) -> Result<GymResponse, AppError> {
         let response = self
             .client
@@ -84,6 +92,12 @@ impl GymApiClient {
             .await
             .map_err(AppError::from_reqwest)?;
 
+        if data.gym != i32::from(self.gym.get()) {
+            return Err(AppError::Validation(format!(
+                "asked for gym {} but the response is for gym {} ({})",
+                self.gym, data.gym, data.name
+            )));
+        }
         Ok(data)
     }
 }
@@ -205,7 +219,11 @@ mod tests {
             request_timeout_secs: 30,
             connect_timeout_secs: 10,
         };
-        let result = GymApiClient::new("https://example.com/api".to_string(), &config);
+        let result = GymApiClient::new(
+            GymId::FUERSTENFELDBRUCK,
+            "https://example.com/api".to_string(),
+            &config,
+        );
         assert!(result.is_ok());
     }
 
@@ -215,7 +233,11 @@ mod tests {
             request_timeout_secs: 60,
             connect_timeout_secs: 20,
         };
-        let result = GymApiClient::new("https://test.example.com".to_string(), &config);
+        let result = GymApiClient::new(
+            GymId::FUERSTENFELDBRUCK,
+            "https://test.example.com".to_string(),
+            &config,
+        );
         assert!(result.is_ok());
     }
 }

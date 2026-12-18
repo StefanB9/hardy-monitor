@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, NaiveDate, Utc};
 
 use super::Database;
+use crate::gym::GymId;
 
 /// One model's part in a benchmark run.
 #[derive(Debug, Clone, PartialEq)]
@@ -137,25 +138,30 @@ async fn insert_scores(
 /// it with the run.
 async fn replace_selection(
     conn: &mut sqlx::PgConnection,
+    gym: GymId,
     id: i64,
     selection: &[(i16, String)],
     selected_at: DateTime<Utc>,
 ) -> Result<()> {
     let buckets: Vec<i16> = selection.iter().map(|(bucket, _)| *bucket).collect();
     let models: Vec<String> = selection.iter().map(|(_, model)| model.clone()).collect();
-    sqlx::query!("DELETE FROM forecast_selection")
-        .execute(&mut *conn)
-        .await
-        .context("failed to clear the selection")?;
+    sqlx::query!(
+        "DELETE FROM forecast_selection WHERE gym_id = $1",
+        gym.get()
+    )
+    .execute(&mut *conn)
+    .await
+    .context("failed to clear the selection")?;
     sqlx::query!(
         r#"
-        INSERT INTO forecast_selection (bucket, model, run_id, selected_at)
-        SELECT bucket, model, $3, $4 FROM UNNEST($1::int2[], $2::text[]) AS s(bucket, model)
+        INSERT INTO forecast_selection (gym_id, bucket, model, run_id, selected_at)
+        SELECT $5, bucket, model, $3, $4 FROM UNNEST($1::int2[], $2::text[]) AS s(bucket, model)
         "#,
         &buckets,
         &models,
         id,
-        selected_at
+        selected_at,
+        gym.get()
     )
     .execute(&mut *conn)
     .await
@@ -180,11 +186,13 @@ impl Database {
     /// Every run is kept, for the benchmark history. Returns the run's id.
     #[tracing::instrument(skip_all, fields(
         db.operation = "save_benchmark",
+        %gym,
         models = run.models.len(),
         scores = run.scores.len(),
     ))]
     pub async fn save_benchmark(
         &self,
+        gym: GymId,
         run: &BenchmarkRun,
         selection: &[(i16, String)],
     ) -> Result<i64> {
@@ -195,8 +203,9 @@ impl Database {
             .context("failed to begin transaction")?;
         let id = sqlx::query_scalar!(
             r#"
-            INSERT INTO benchmark_runs (started_at, finished_at, first_day, last_day, days, origins)
-            VALUES ($1, $2, $3, $4, $5, $6)
+            INSERT INTO benchmark_runs
+                (gym_id, started_at, finished_at, first_day, last_day, days, origins)
+            VALUES ($7, $1, $2, $3, $4, $5, $6)
             RETURNING id
             "#,
             run.started_at,
@@ -204,7 +213,8 @@ impl Database {
             run.first_day,
             run.last_day,
             int(run.days, "days")?,
-            int(run.origins, "origins")?
+            int(run.origins, "origins")?,
+            gym.get()
         )
         .fetch_one(&mut *tx)
         .await
@@ -214,7 +224,7 @@ impl Database {
         // database may be a network round trip away.
         insert_models(&mut tx, id, &run.models).await?;
         insert_scores(&mut tx, id, &run.scores).await?;
-        replace_selection(&mut tx, id, selection, run.finished_at).await?;
+        replace_selection(&mut tx, gym, id, selection, run.finished_at).await?;
 
         tx.commit().await.context("failed to commit benchmark")?;
         Ok(id)
@@ -222,14 +232,16 @@ impl Database {
 
     /// The newest benchmark run with its results.
     #[tracing::instrument(skip(self), fields(db.operation = "latest_benchmark"))]
-    pub async fn latest_benchmark(&self) -> Result<Option<BenchmarkRun>> {
+    pub async fn latest_benchmark(&self, gym: GymId) -> Result<Option<BenchmarkRun>> {
         let Some(run) = sqlx::query!(
             r#"
             SELECT id, started_at, finished_at, first_day, last_day, days, origins
             FROM benchmark_runs
+            WHERE gym_id = $1
             ORDER BY id DESC
             LIMIT 1
-            "#
+            "#,
+            gym.get()
         )
         .fetch_optional(&self.pool)
         .await
@@ -306,11 +318,14 @@ impl Database {
 
     /// The selected model per horizon bucket, by bucket.
     #[tracing::instrument(skip(self), fields(db.operation = "forecast_selection"))]
-    pub async fn forecast_selection(&self) -> Result<Vec<(i16, String)>> {
-        let rows = sqlx::query!("SELECT bucket, model FROM forecast_selection ORDER BY bucket")
-            .fetch_all(&self.pool)
-            .await
-            .context("failed to load the forecast selection")?;
+    pub async fn forecast_selection(&self, gym: GymId) -> Result<Vec<(i16, String)>> {
+        let rows = sqlx::query!(
+            "SELECT bucket, model FROM forecast_selection WHERE gym_id = $1 ORDER BY bucket",
+            gym.get()
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("failed to load the forecast selection")?;
         Ok(rows.into_iter().map(|r| (r.bucket, r.model)).collect())
     }
 }

@@ -74,6 +74,7 @@ async fn test_model_states_upsert_and_keep_artifacts_by_version() -> Result<()> 
     let at = utc(3, 23, 30)?;
     tdb.db
         .save_model_states(
+            common::GYM,
             &[
                 fitted("naive", at, b"n1"),
                 ModelUpdate {
@@ -92,12 +93,12 @@ async fn test_model_states_upsert_and_keep_artifacts_by_version() -> Result<()> 
     // A later fit replaces the earlier one.
     let later = at + TimeDelta::days(1);
     tdb.db
-        .save_model_states(&[fitted("naive", later, b"n2")], later)
+        .save_model_states(common::GYM, &[fitted("naive", later, b"n2")], later)
         .await?;
 
-    let records = tdb.db.model_records().await?;
-    let artifacts = tdb.db.model_artifacts(1).await?;
-    let other_version = tdb.db.model_artifacts(2).await?;
+    let records = tdb.db.model_records(common::GYM).await?;
+    let artifacts = tdb.db.model_artifacts(common::GYM, 1).await?;
+    let other_version = tdb.db.model_artifacts(common::GYM, 2).await?;
     tdb.cleanup().await;
 
     assert_eq!(records.len(), 2);
@@ -122,11 +123,12 @@ async fn test_model_states_upsert_and_keep_artifacts_by_version() -> Result<()> 
 #[tokio::test]
 async fn test_benchmark_round_trips_with_its_selection() -> Result<()> {
     let tdb = common::TestDatabase::new().await?;
-    let empty = tdb.db.latest_benchmark().await?;
+    let empty = tdb.db.latest_benchmark(common::GYM).await?;
     let at = utc(3, 23, 30)?;
     let id = tdb
         .db
         .save_benchmark(
+            common::GYM,
             &run(
                 at,
                 &[("naive", 400, [6.0, 2.0]), ("weekly", 10, [5.0, 3.0])],
@@ -134,8 +136,12 @@ async fn test_benchmark_round_trips_with_its_selection() -> Result<()> {
             &[(1, "naive".to_string())],
         )
         .await?;
-    let latest = tdb.db.latest_benchmark().await?.context("run stored")?;
-    let selection = tdb.db.forecast_selection().await?;
+    let latest = tdb
+        .db
+        .latest_benchmark(common::GYM)
+        .await?
+        .context("run stored")?;
+    let selection = tdb.db.forecast_selection(common::GYM).await?;
     tdb.cleanup().await;
 
     assert!(empty.is_none());
@@ -170,15 +176,20 @@ async fn test_benchmark_keeps_every_run_with_its_selection() -> Result<()> {
         ids.push(
             tdb.db
                 .save_benchmark(
+                    common::GYM,
                     &run(utc(day, 23, 30)?, &[("naive", 400, [6.0, 2.0])]),
                     &[(1, selected.to_string()), (2, "naive".to_string())],
                 )
                 .await?,
         );
     }
-    let latest = tdb.db.latest_benchmark().await?.context("run stored")?;
-    let selection = tdb.db.forecast_selection().await?;
-    let history = tdb.db.benchmark_history(utc(2, 0, 0)?).await?;
+    let latest = tdb
+        .db
+        .latest_benchmark(common::GYM)
+        .await?
+        .context("run stored")?;
+    let selection = tdb.db.forecast_selection(common::GYM).await?;
+    let history = tdb.db.benchmark_history(common::GYM, utc(2, 0, 0)?).await?;
     tdb.cleanup().await;
 
     assert_eq!(Some(&latest.id), ids.last());
@@ -216,26 +227,35 @@ async fn test_live_forecasts_are_replaced_as_a_whole() -> Result<()> {
         source: (model == "selected").then(|| "naive".to_string()),
     };
     tdb.db
-        .replace_live_forecasts(&[
-            row("naive", 15, 30.0, made),
-            row("naive", 30, 31.0, made),
-            row("selected", 15, 30.0, made),
-            row("weekly", 15, 40.0, made),
-        ])
+        .replace_live_forecasts(
+            common::GYM,
+            &[
+                row("naive", 15, 30.0, made),
+                row("naive", 30, 31.0, made),
+                row("selected", 15, 30.0, made),
+                row("weekly", 15, 40.0, made),
+            ],
+        )
         .await?;
     // Fifteen minutes later the weekly model has no forecast any more.
     let later = made + TimeDelta::minutes(15);
     tdb.db
-        .replace_live_forecasts(&[
-            row("naive", 15, 33.0, later),
-            row("selected", 15, 33.0, later),
-        ])
+        .replace_live_forecasts(
+            common::GYM,
+            &[
+                row("naive", 15, 33.0, later),
+                row("selected", 15, 33.0, later),
+            ],
+        )
         .await?;
 
-    let naive = tdb.db.live_forecasts(&["naive".to_string()]).await?;
+    let naive = tdb
+        .db
+        .live_forecasts(common::GYM, &["naive".to_string()])
+        .await?;
     let both = tdb
         .db
-        .live_forecasts(&["selected".to_string(), "weekly".to_string()])
+        .live_forecasts(common::GYM, &["selected".to_string(), "weekly".to_string()])
         .await?;
     tdb.cleanup().await;
 

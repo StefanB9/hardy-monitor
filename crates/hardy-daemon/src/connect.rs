@@ -10,14 +10,15 @@ use hardy_core::{
     config::DatabaseConfig,
     db::{Database, Migrations},
     health::{HealthEvent, HealthMonitor},
-    schedule::GymSchedule,
 };
+
+use crate::gyms::{Gym, any_open};
 
 /// Connects and migrates. `Ok(None)` means shutdown was requested first.
 pub(crate) async fn connect_database(
     config: &DatabaseConfig,
     policy: &RetryPolicy,
-    schedule: &GymSchedule,
+    gyms: &[Gym],
     alerts: &AlertService,
     health: &mut HealthMonitor,
     mut shutdown: Pin<&mut impl Future<Output = ()>>,
@@ -48,8 +49,9 @@ pub(crate) async fn connect_database(
                 return Err(error).context("refusing to run against a newer database schema");
             }
             app_error if app_error.is_retryable() => {
-                // Closed hours neither start nor extend an outage.
-                if schedule.is_open(&now)
+                // Hours when every gym is closed neither start nor extend an
+                // outage.
+                if any_open(gyms, now)
                     && let Some(event) = health.failure(now, &app_error.to_string())
                 {
                     alerts.publish_health(&event).await;

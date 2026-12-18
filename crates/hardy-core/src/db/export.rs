@@ -1,4 +1,4 @@
-//! CSV export of all readings.
+//! CSV export of a gym's readings.
 
 use std::path::{Path, PathBuf};
 
@@ -6,16 +6,21 @@ use anyhow::{Context, Result};
 use futures::TryStreamExt;
 
 use super::{DataSource, Database, OccupancyLog};
-use crate::traits::Clock;
+use crate::{gym::GymId, traits::Clock};
 
 impl Database {
-    /// Writes every reading to a timestamped CSV file in `output_dir`; returns
-    /// its path.
-    #[tracing::instrument(skip_all, fields(db.operation = "export_csv", output_dir = %output_dir.display()))]
-    pub async fn export_to_csv(&self, output_dir: &Path, clock: &dyn Clock) -> Result<PathBuf> {
+    /// Writes every reading of `gym` to a timestamped CSV file in
+    /// `output_dir`; returns its path.
+    #[tracing::instrument(skip_all, fields(db.operation = "export_csv", %gym, output_dir = %output_dir.display()))]
+    pub async fn export_to_csv(
+        &self,
+        gym: GymId,
+        output_dir: &Path,
+        clock: &dyn Clock,
+    ) -> Result<PathBuf> {
         let export_time = clock.now_utc();
         let filename = format!(
-            "hardy_monitor_export_{}.csv",
+            "hardy_monitor_export_gym{gym}_{}.csv",
             export_time.format("%Y%m%d_%H%M%S")
         );
         let output_path = output_dir.join(&filename);
@@ -41,8 +46,10 @@ impl Database {
                 percentage as "percentage!",
                 source as "source!: DataSource"
             FROM occupancy_logs
+            WHERE gym_id = $1
             ORDER BY timestamp ASC
-            "#
+            "#,
+            gym.get()
         )
         .fetch(&self.pool);
 

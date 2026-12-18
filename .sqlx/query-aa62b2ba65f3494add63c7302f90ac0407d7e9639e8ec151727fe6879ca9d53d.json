@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT model, artifact AS \"artifact!\"\n            FROM forecast_models\n            WHERE gym_id = $2 AND artifact IS NOT NULL AND artifact_version = $1\n            ORDER BY model\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "model",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "forecast_models",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "artifact!",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "forecast_models",
+            "name": "artifact"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "aa62b2ba65f3494add63c7302f90ac0407d7e9639e8ec151727fe6879ca9d53d"
+}

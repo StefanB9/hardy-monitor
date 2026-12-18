@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 
 use super::Database;
+use crate::gym::GymId;
 
 /// Changes whenever the stored forecasts of the asked models change: each
 /// publication has a new `made_at`, and a model dropping out changes the
@@ -32,15 +33,20 @@ pub struct SuiteVersion {
 impl Database {
     /// The version of the stored forecasts of `models`.
     #[tracing::instrument(skip_all, fields(db.operation = "live_forecasts_version"))]
-    pub async fn live_forecasts_version(&self, models: &[String]) -> Result<LiveForecastsVersion> {
+    pub async fn live_forecasts_version(
+        &self,
+        gym: GymId,
+        models: &[String],
+    ) -> Result<LiveForecastsVersion> {
         sqlx::query_as!(
             LiveForecastsVersion,
             r#"
             SELECT MAX(made_at) AS made_at, COUNT(*) AS "rows!"
             FROM live_forecasts
-            WHERE model = ANY($1)
+            WHERE gym_id = $2 AND model = ANY($1)
             "#,
-            models
+            models,
+            gym.get()
         )
         .fetch_one(&self.pool)
         .await
@@ -49,7 +55,7 @@ impl Database {
 
     /// The version of the forecast suite's state.
     #[tracing::instrument(skip_all, fields(db.operation = "suite_version"))]
-    pub async fn suite_version(&self) -> Result<SuiteVersion> {
+    pub async fn suite_version(&self, gym: GymId) -> Result<SuiteVersion> {
         sqlx::query_as!(
             SuiteVersion,
             r#"
@@ -57,14 +63,17 @@ impl Database {
                 s.retrain_requested_at,
                 s.last_attempt_at,
                 s.last_error,
-                (SELECT MAX(updated_at) FROM forecast_models) AS models_updated_at,
-                (SELECT COUNT(*) FROM forecast_models) AS "models!",
-                (SELECT MAX(id) FROM benchmark_runs) AS latest_run,
-                (SELECT MAX(selected_at) FROM forecast_selection) AS selected_at,
-                (SELECT COUNT(*) FROM forecast_selection) AS "selections!"
+                (SELECT MAX(updated_at) FROM forecast_models WHERE gym_id = $1)
+                    AS models_updated_at,
+                (SELECT COUNT(*) FROM forecast_models WHERE gym_id = $1) AS "models!",
+                (SELECT MAX(id) FROM benchmark_runs WHERE gym_id = $1) AS latest_run,
+                (SELECT MAX(selected_at) FROM forecast_selection WHERE gym_id = $1)
+                    AS selected_at,
+                (SELECT COUNT(*) FROM forecast_selection WHERE gym_id = $1) AS "selections!"
             FROM ml_state s
             WHERE s.id = 1
-            "#
+            "#,
+            gym.get()
         )
         .fetch_one(&self.pool)
         .await

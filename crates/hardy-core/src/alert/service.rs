@@ -12,6 +12,7 @@ use crate::{
     config::{NetworkConfig, NotificationConfig},
     db::Database,
     error::AppError,
+    gym::GymId,
     health::{HEALTH_TITLE, HealthEvent},
     ntfy::{NtfyClient, PollSince},
     schedule::GymSchedule,
@@ -20,6 +21,8 @@ use crate::{
 /// Alert state for one daemon process.
 #[derive(Debug)]
 pub struct AlertService {
+    /// The gym whose settings the commands change and whose readings alert.
+    gym: GymId,
     engine: AlertEngine,
     schedule: GymSchedule,
     ntfy: Option<NtfyClient>,
@@ -29,8 +32,10 @@ pub struct AlertService {
 }
 
 impl AlertService {
-    /// `now` is the start time: commands sent before it are never replayed.
+    /// Alerts for `gym`. `now` is the start time: commands sent before it
+    /// are never replayed.
     pub fn new(
+        gym: GymId,
         config: &NotificationConfig,
         network: &NetworkConfig,
         schedule: GymSchedule,
@@ -48,6 +53,7 @@ impl AlertService {
             None
         };
         Ok(Self {
+            gym,
             engine: AlertEngine::new(rules),
             schedule,
             ntfy,
@@ -98,7 +104,7 @@ impl AlertService {
         command: ControlCommand,
         now: DateTime<Utc>,
     ) -> Result<AlertSettings, AppError> {
-        let current = load_settings(db).await?;
+        let current = load_settings(db, self.gym).await?;
         let updated = match command {
             ControlCommand::On {
                 threshold_percent,
@@ -113,7 +119,7 @@ impl AlertService {
             ControlCommand::Off => current.disarmed(now, SettingsSource::Phone),
             ControlCommand::Status => return Ok(current),
         };
-        db.save_alert_settings(&updated)
+        db.save_alert_settings(self.gym, &updated)
             .await
             .map_err(|e| AppError::from_anyhow_sqlx(&e, "save_alert_settings"))?;
         Ok(updated)
@@ -128,7 +134,7 @@ impl AlertService {
         percentage: f64,
         now: DateTime<Utc>,
     ) -> Result<Option<Alert>, AppError> {
-        let settings = load_settings(db).await?;
+        let settings = load_settings(db, self.gym).await?;
         let alert = self
             .engine
             .observe(percentage, now, &settings, &self.schedule);
@@ -147,6 +153,14 @@ impl AlertService {
             .await;
     }
 
+    /// Sends a health message about one gym's readings, starting with the
+    /// gym's name so outages at different gyms can be told apart.
+    #[tracing::instrument(skip(self, event))]
+    pub async fn publish_gym_health(&self, gym_name: &str, event: &HealthEvent) {
+        let body = format!("{gym_name}: {}", event.body(self.schedule.timezone()));
+        self.publish_titled(HEALTH_TITLE, &body).await;
+    }
+
     /// Delivery failures are logged, never propagated: alerts must not
     /// disturb data collection.
     async fn publish(&self, body: &str) {
@@ -163,8 +177,8 @@ impl AlertService {
     }
 }
 
-async fn load_settings(db: &Database) -> Result<AlertSettings, AppError> {
-    db.get_alert_settings()
+async fn load_settings(db: &Database, gym: GymId) -> Result<AlertSettings, AppError> {
+    db.get_alert_settings(gym)
         .await
         .map_err(|e| AppError::from_anyhow_sqlx(&e, "get_alert_settings"))
 }

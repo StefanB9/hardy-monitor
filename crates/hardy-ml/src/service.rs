@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Context, Result};
 use chrono::{DateTime, TimeDelta, Utc};
 use hardy_core::{
-    GymSchedule, MlConfig,
+    GymId, GymSchedule, MlConfig,
     analytics::midnight_local_as_utc,
     db::{BenchmarkModel, BenchmarkRun, BenchmarkScore, Database, FitStatus, ModelUpdate},
 };
@@ -39,6 +39,8 @@ struct Running {
 
 /// The suite as the forecaster runs it.
 pub struct ForecastService {
+    /// The gym this service forecasts; everything it stores is that gym's.
+    gym: GymId,
     config: MlConfig,
     schedule: GymSchedule,
     models: Vec<ModelId>,
@@ -64,13 +66,25 @@ pub struct ForecastService {
 }
 
 impl ForecastService {
-    /// A service for every model of the suite.
-    pub fn new(config: &MlConfig, schedule: GymSchedule) -> Self {
-        Self::with_models(config, schedule, ModelId::ALL)
+    /// A service forecasting `gym` (open per `schedule`) with every model
+    /// of the suite.
+    pub fn new(config: &MlConfig, gym: GymId, schedule: GymSchedule) -> Self {
+        Self::with_models(config, gym, schedule, ModelId::ALL)
     }
 
-    /// A service for `models` only.
-    pub fn with_models(config: &MlConfig, schedule: GymSchedule, models: &[ModelId]) -> Self {
+    /// The gym this service forecasts.
+    #[must_use]
+    pub const fn gym(&self) -> GymId {
+        self.gym
+    }
+
+    /// A service forecasting `gym` with `models` only.
+    pub fn with_models(
+        config: &MlConfig,
+        gym: GymId,
+        schedule: GymSchedule,
+        models: &[ModelId],
+    ) -> Self {
         let days = |d: i64| TimeDelta::days(d.max(1));
         Self {
             settings: Settings {
@@ -78,6 +92,7 @@ impl ForecastService {
                 training_window: days(config.training_window_days),
                 ..Settings::default()
             },
+            gym,
             config: config.clone(),
             schedule,
             models: models.to_vec(),
@@ -105,12 +120,12 @@ impl ForecastService {
     /// Loads stored fits, intervals and the selection from the last run.
     #[tracing::instrument(skip_all)]
     pub async fn load(&mut self, db: &Database) -> Result<()> {
-        for record in db.model_records().await? {
+        for record in db.model_records(self.gym).await? {
             if let Some(id) = ModelId::from_key(&record.model) {
                 self.known.insert(id);
             }
         }
-        for (key, bytes) in db.model_artifacts(ARTIFACT_VERSION).await? {
+        for (key, bytes) in db.model_artifacts(self.gym, ARTIFACT_VERSION).await? {
             let Some(id) = ModelId::from_key(&key) else {
                 continue;
             };
@@ -132,7 +147,7 @@ impl ForecastService {
                 }
             }
         }
-        if let Some(run) = db.latest_benchmark().await? {
+        if let Some(run) = db.latest_benchmark(self.gym).await? {
             self.last_run_at = Some(run.finished_at);
             self.intervals = intervals_from_scores(&run.scores);
         }
@@ -150,7 +165,7 @@ impl ForecastService {
             None
         };
         self.selection = db
-            .forecast_selection()
+            .forecast_selection(self.gym)
             .await?
             .into_iter()
             .filter_map(|(code, key)| Some((Bucket::from_code(code)?, ModelId::from_key(&key)?)))
@@ -191,19 +206,20 @@ impl ForecastService {
         if !self.config.enabled || self.backfilling.is_some() {
             return;
         }
-        tracing::info!("starting the history backfill");
+        tracing::info!(gym = %self.gym, "starting the history backfill");
         let db = db.clone();
+        let gym = self.gym;
         let schedule = self.schedule.clone();
         let models = self.models.clone();
         let settings = self.settings;
         let progress = Arc::clone(&self.progress);
         let log_hours = self.log_hours();
         self.backfilling = Some(tokio::spawn(async move {
-            let Some(first) = db.first_reading_time().await? else {
+            let Some(first) = db.first_reading_time(gym).await? else {
                 return Ok((0, 0));
             };
             let logs = db
-                .get_history_range(first, now)
+                .get_history_range(gym, first, now)
                 .await
                 .context("failed to load history for the backfill")?;
             let history = History::from_logs(&logs);
@@ -219,7 +235,7 @@ impl ForecastService {
             })
             .await
             .context("backfill computation panicked")?;
-            save_past(&db, &past, log_hours, DateTime::<Utc>::MIN_UTC).await
+            save_past(&db, gym, &past, log_hours, DateTime::<Utc>::MIN_UTC).await
         }));
     }
 
@@ -293,6 +309,7 @@ impl ForecastService {
 
     fn spawn_run(&self, db: &Database, now: DateTime<Utc>) -> JoinHandle<Result<NightlyOutcome>> {
         let db = db.clone();
+        let gym = self.gym;
         let schedule = self.schedule.clone();
         let models = self.models.clone();
         let settings = self.settings;
@@ -301,7 +318,7 @@ impl ForecastService {
         let reach = settings.training_window + TimeDelta::days(i64::from(settings.days) + 1);
         tokio::spawn(async move {
             let logs = db
-                .get_history_range(now - reach, now)
+                .get_history_range(gym, now - reach, now)
                 .await
                 .context("failed to load history for the nightly run")?;
             let history = History::from_logs(&logs);
@@ -351,7 +368,7 @@ impl ForecastService {
                 artifact: state.bytes.as_deref().map(|b| (ARTIFACT_VERSION, b)),
             })
             .collect();
-        db.save_model_states(&updates, now).await?;
+        db.save_model_states(self.gym, &updates, now).await?;
 
         let run = benchmark_row(&outcome, &self.settings, started_at, now);
         let selection: Vec<(i16, String)> = outcome
@@ -359,11 +376,17 @@ impl ForecastService {
             .iter()
             .map(|(bucket, id)| (bucket.code(), id.key().to_string()))
             .collect();
-        db.save_benchmark(&run, &selection).await?;
+        db.save_benchmark(self.gym, &run, &selection).await?;
         if let Some(&newest) = outcome.benchmark.days.last() {
             let since = midnight_local_as_utc(newest, self.schedule.timezone());
-            let (logged, slots) =
-                save_past(db, &outcome.benchmark.past, self.log_hours(), since).await?;
+            let (logged, slots) = save_past(
+                db,
+                self.gym,
+                &outcome.benchmark.past,
+                self.log_hours(),
+                since,
+            )
+            .await?;
             tracing::debug!(logged, slots, "newest benchmark day added to the history");
         }
         db.finish_training_attempt(None).await?;
@@ -417,7 +440,7 @@ impl ForecastService {
         for (id, error) in &live.failures {
             tracing::warn!(model = id.key(), %error, "live forecast failed");
         }
-        db.replace_live_forecasts(&live.rows()).await?;
+        db.replace_live_forecasts(self.gym, &live.rows()).await?;
         Ok(live)
     }
 
@@ -428,7 +451,7 @@ impl ForecastService {
             .last_time()
             .map_or(now - LIVE_HISTORY, |t| t + TimeDelta::seconds(1));
         let logs = db
-            .get_history_range(start, now)
+            .get_history_range(self.gym, start, now)
             .await
             .context("failed to load recent readings")?;
         let newer = History::from_logs(&logs);
@@ -453,13 +476,14 @@ impl ForecastService {
 /// (stored ones are kept).
 async fn save_past(
     db: &Database,
+    gym: GymId,
     past: &[PastForecast<ModelId>],
     log_hours: u32,
     since: DateTime<Utc>,
 ) -> Result<(u64, u64)> {
     let rows = backfill::rows(past, log_hours, since);
-    let logged = db.save_forecasts(&rows.log).await?;
-    let slots = db.save_forecast_history(&rows.history).await?;
+    let logged = db.save_forecasts(gym, &rows.log).await?;
+    let slots = db.save_forecast_history(gym, &rows.history).await?;
     Ok((logged, slots))
 }
 
@@ -643,6 +667,14 @@ fn benchmark_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_forecast_service_reports_its_gym() -> anyhow::Result<()> {
+        let gym = GymId::new(6).context("gym id")?;
+        let service = ForecastService::new(&MlConfig::default(), gym, GymSchedule::default());
+        assert_eq!(service.gym(), gym);
+        Ok(())
+    }
 
     #[test]
     fn test_waiting_message_rounds_to_days() {

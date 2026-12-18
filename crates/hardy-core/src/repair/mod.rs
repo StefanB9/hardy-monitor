@@ -22,7 +22,8 @@ pub use nightly::{
 use tokio::sync::mpsc;
 
 use crate::{
-    db::{DataSource, Database},
+    db::{DataSource, Database, OccupancyLog},
+    gym::GymId,
     schedule::GymSchedule,
 };
 
@@ -57,13 +58,15 @@ struct DayRepairResult {
 /// Repairs stored readings day by day (see the module docs for the steps).
 pub struct DataRepairer {
     db: Arc<Database>,
+    gym: GymId,
     schedule: GymSchedule,
 }
 
 impl DataRepairer {
-    /// Repairer writing through `db`, using `schedule` for opening hours.
-    pub fn new(db: Arc<Database>, schedule: GymSchedule) -> Self {
-        Self { db, schedule }
+    /// Repairer of `gym`'s readings, writing through `db` and using
+    /// `schedule` (the gym's) for opening hours.
+    pub fn new(db: Arc<Database>, gym: GymId, schedule: GymSchedule) -> Self {
+        Self { db, gym, schedule }
     }
 
     /// Repairs every gym-local day from `start` to `end` (inclusive), a
@@ -135,17 +138,10 @@ impl DataRepairer {
 
     async fn repair_day(&self, date: NaiveDate) -> Result<DayRepairResult> {
         let mut result = DayRepairResult::default();
+        let day = DaySpan::of(&self.schedule, date);
 
-        let open_hour = self.schedule.get_open_hour(date);
-        let close_hour = self.schedule.get_close_hour(date);
-
-        let records = self
-            .db
-            .get_records_for_date(date, self.schedule.timezone())
-            .await?;
-        let (deleted, zeroed) = self
-            .clean_outside_hours(&records, date, open_hour, close_hour)
-            .await?;
+        let records = self.span_records(&day).await?;
+        let (deleted, zeroed) = self.clean_outside_hours(&records, &day).await?;
         result.records_deleted = deleted;
         if zeroed > 0 {
             result.records_smoothed += zeroed;
@@ -154,12 +150,16 @@ impl DataRepairer {
         // A day the daemon never collected stays empty: zero anchors would
         // look like a closed or deserted gym. Anchors an earlier repair left
         // on such a day are removed.
+        let records = self.span_records(&day).await?;
+        let in_hours = |r: &&OccupancyLog| day.contains(r.timestamp);
         let has_readings = records
             .iter()
-            .any(|r| r.source != DataSource::Boundary && self.schedule.is_open(&r.timestamp));
+            .filter(in_hours)
+            .any(|r| r.source != DataSource::Boundary);
         if !has_readings {
             let stale: Vec<i64> = records
                 .iter()
+                .filter(in_hours)
                 .filter(|r| r.source == DataSource::Boundary)
                 .map(|r| r.id)
                 .collect();
@@ -170,34 +170,89 @@ impl DataRepairer {
             return Ok(result);
         }
 
-        if self
-            .ensure_start_of_day_entry(&records, date, open_hour)
-            .await?
-        {
-            result.boundary_entries_added += 1;
-        }
-        if self
-            .ensure_end_of_day_entry(&records, date, close_hour)
-            .await?
-        {
-            result.boundary_entries_added += 1;
+        for anchor in day.anchors() {
+            if self.ensure_boundary_entry(&records, anchor).await? {
+                result.boundary_entries_added += 1;
+            }
         }
 
-        let records = self
-            .db
-            .get_records_for_date(date, self.schedule.timezone())
-            .await?;
-        result.gaps_filled = self
-            .fill_gaps(&records, date, open_hour, close_hour)
-            .await?;
+        let records = self.span_records(&day).await?;
+        result.gaps_filled = self.fill_gaps(&records, &day).await?;
 
-        let records = self
-            .db
-            .get_records_for_date(date, self.schedule.timezone())
-            .await?;
-        result.records_smoothed += self.smooth_and_filter(&records).await?;
+        let records = self.span_records(&day).await?;
+        let in_hours: Vec<OccupancyLog> = records
+            .into_iter()
+            .filter(|r| day.contains(r.timestamp))
+            .collect();
+        result.records_smoothed += self.smooth_and_filter(&in_hours).await?;
 
         Ok(result)
+    }
+
+    /// The day's readings: its local calendar day, plus a closing minute
+    /// that falls on the next day (a midnight closing).
+    async fn span_records(&self, day: &DaySpan) -> Result<Vec<OccupancyLog>> {
+        self.db
+            .get_history_range(self.gym, day.fetch_from, day.fetch_until)
+            .await
+            .with_context(|| format!("failed to load readings of {}", day.date))
+    }
+}
+
+/// One gym-local day as the repair sees it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct DaySpan {
+    date: NaiveDate,
+    /// When the gym opens (or the day starts, for a gym open around the
+    /// clock).
+    opening: DateTime<Utc>,
+    /// When it closes (or the day ends); the closing minute counts as open.
+    closing: DateTime<Utc>,
+    /// Whether opening / closing are real, i.e. get a 0 % anchor.
+    opens: bool,
+    closes: bool,
+    fetch_from: DateTime<Utc>,
+    fetch_until: DateTime<Utc>,
+}
+
+impl DaySpan {
+    fn of(schedule: &GymSchedule, date: NaiveDate) -> Self {
+        let tz = schedule.timezone();
+        let opening = schedule.opening_time_on(date);
+        let closing = schedule.closing_time_on(date);
+        let midnight = crate::analytics::midnight_local_as_utc(date, tz);
+        let next_midnight = date.succ_opt().map_or(closing, |next| {
+            crate::analytics::midnight_local_as_utc(next, tz)
+        });
+        // SAFETY: Postgres stores microseconds; the instant before the next
+        // midnight closes the inclusive range without reaching into it.
+        let end_of_day = next_midnight - Duration::microseconds(1);
+        Self {
+            date,
+            opening,
+            closing,
+            opens: schedule.opens_on(date),
+            closes: schedule.closes_on(date),
+            fetch_from: midnight.min(opening),
+            fetch_until: end_of_day.max(closing),
+        }
+    }
+
+    /// Whether `t` lies within the day's opening hours.
+    fn contains(&self, t: DateTime<Utc>) -> bool {
+        (self.opening..=self.closing).contains(&t)
+    }
+
+    /// The instants that get a 0 % anchor: real openings and closings only.
+    fn anchors(&self) -> impl Iterator<Item = DateTime<Utc>> {
+        [(self.opens, self.opening), (self.closes, self.closing)]
+            .into_iter()
+            .filter_map(|(real, at)| real.then_some(at))
+    }
+
+    /// Whether `t` is the gym-local calendar day of this span.
+    fn is_own_date(&self, t: DateTime<Utc>, tz: chrono_tz::Tz) -> bool {
+        t.with_timezone(&tz).date_naive() == self.date
     }
 }
 

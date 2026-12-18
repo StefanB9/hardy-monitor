@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO live_forecasts (gym_id, model, target, made_at, value, low, high, source)\n            SELECT $8, * FROM UNNEST(\n                $1::text[], $2::timestamptz[], $3::timestamptz[], $4::float8[],\n                $5::float8[], $6::float8[], $7::text[]\n            )\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TimestamptzArray",
+        "TimestamptzArray",
+        "Float8Array",
+        "Float8Array",
+        "Float8Array",
+        "TextArray",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9496e2dbf8a1b340bfa785fe60abfdda3a08c84211c381df476577dddb9dfd63"
+}

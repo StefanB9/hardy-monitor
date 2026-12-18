@@ -45,7 +45,8 @@ impl HardyMonitorApp {
 
     pub(super) fn load_alert_settings(&mut self) -> Task<Message> {
         let db = self.db.clone();
-        self.load(async move { db.get_alert_settings().await }, |r| {
+        let gym = self.gym;
+        self.load(async move { db.get_alert_settings(gym).await }, |r| {
             Message::AlertSettingsLoaded(r.map_err(db_err("get_alert_settings")))
         })
     }
@@ -64,9 +65,10 @@ impl HardyMonitorApp {
             }
             Some(Ok(settings)) => {
                 let db = self.db.clone();
+                let gym = self.gym;
                 self.load(
                     async move {
-                        db.save_alert_settings(&settings).await?;
+                        db.save_alert_settings(gym, &settings).await?;
                         Ok(settings)
                     },
                     |r: anyhow::Result<AlertSettings>| {
@@ -79,10 +81,11 @@ impl HardyMonitorApp {
 
     pub(super) fn fetch_latest(&mut self) -> Task<Message> {
         let db = self.db.clone();
+        let gym = self.gym;
         self.load(
             async move {
                 Ok(db
-                    .get_latest_record()
+                    .get_latest_record(gym)
                     .await?
                     .map(|r| (r.timestamp, r.percentage)))
             },
@@ -105,14 +108,15 @@ impl HardyMonitorApp {
             return Task::none();
         };
         let db = self.db.clone();
+        let gym = self.gym;
         let end = end.min(now);
         let id = self.ui.chart_requests.issue();
         let past = self.ui.chart_range.shows_past_forecasts();
         self.load(
             async move {
-                let readings = db.get_history_range(start, end).await?;
+                let readings = db.get_history_range(gym, start, end).await?;
                 let past_forecasts = if past {
-                    db.forecast_history(start, end).await?
+                    db.forecast_history(gym, start, end).await?
                 } else {
                     Vec::new()
                 };
@@ -130,7 +134,8 @@ impl HardyMonitorApp {
     /// The oldest reading, how far the chart may step back.
     pub(super) fn load_first_reading(&mut self) -> Task<Message> {
         let db = self.db.clone();
-        self.load(async move { db.first_reading_time().await }, |r| {
+        let gym = self.gym;
+        self.load(async move { db.first_reading_time(gym).await }, |r| {
             Message::FirstReadingLoaded(r.map_err(db_err("first_reading_time")))
         })
     }
@@ -141,9 +146,10 @@ impl HardyMonitorApp {
         let tz = self.schedule.timezone();
         let start = self.ui.analytics_range.start(now, tz);
         let db = self.db.clone();
+        let gym = self.gym;
         let id = self.ui.analytics_requests.issue();
         self.load(
-            async move { db.get_averages_range(start, now, tz).await },
+            async move { db.get_averages_range(gym, start, now, tz).await },
             move |r: anyhow::Result<Vec<HourlyAverage>>| {
                 Message::AnalyticsLoaded(id, r.map_err(db_err("get_averages_range")))
             },
@@ -155,12 +161,13 @@ impl HardyMonitorApp {
         let tz = self.schedule.timezone();
         let (current, baseline) = insights_periods(self.clock.now_utc());
         let db = self.db.clone();
+        let gym = self.gym;
         self.load(
             async move {
                 // Independent queries: run side by side.
                 tokio::join!(
-                    db.get_averages_range(current.0, current.1, tz),
-                    db.get_averages_range(baseline.0, baseline.1, tz)
+                    db.get_averages_range(gym, current.0, current.1, tz),
+                    db.get_averages_range(gym, baseline.0, baseline.1, tz)
                 )
             },
             |(current, baseline)| Message::InsightsDataLoaded {
@@ -175,8 +182,12 @@ impl HardyMonitorApp {
         let tz = self.schedule.timezone();
         let (recent, _) = insights_periods(self.clock.now_utc());
         let db = self.db.clone();
+        let gym = self.gym;
         self.load(
-            async move { db.get_quarter_hour_averages(recent.0, recent.1, tz).await },
+            async move {
+                db.get_quarter_hour_averages(gym, recent.0, recent.1, tz)
+                    .await
+            },
             |r: anyhow::Result<Vec<hardy_core::db::QuarterHourAverage>>| {
                 Message::PlanAveragesLoaded(r.map_err(db_err("get_quarter_hour_averages")))
             },
@@ -191,8 +202,9 @@ impl HardyMonitorApp {
             - chrono::TimeDelta::days(crate::views::forecasts::ACCURACY_DAYS - 1);
         let since = hardy_core::analytics::midnight_local_as_utc(first_day, tz);
         let db = self.db.clone();
+        let gym = self.gym;
         self.load(
-            async move { db.forecast_accuracy(since, now, tz).await },
+            async move { db.forecast_accuracy(gym, since, now, tz).await },
             |r: anyhow::Result<Vec<HorizonAccuracy>>| {
                 Message::AccuracyLoaded(r.map_err(db_err("forecast_accuracy")))
             },
@@ -202,10 +214,11 @@ impl HardyMonitorApp {
     /// Fetches readings newer than those already held for forecasting.
     pub(super) fn load_forecast_history(&mut self) -> Task<Message> {
         let db = self.db.clone();
+        let gym = self.gym;
         let now = self.clock.now_utc();
         let start = self.data.forecasting.history_fetch_start(now);
         self.load(
-            async move { db.get_history_range(start, now).await },
+            async move { db.get_history_range(gym, start, now).await },
             |r: anyhow::Result<Vec<OccupancyLog>>| {
                 Message::ForecastHistoryLoaded(r.map_err(db_err("get_forecast_history")))
             },
@@ -215,17 +228,18 @@ impl HardyMonitorApp {
     /// The forecast models' states, the newest benchmark and the selection.
     pub(super) fn load_suite_status(&mut self, reload: Reload) -> Task<Message> {
         let db = self.db.clone();
+        let gym = self.gym;
         let held = match reload {
             Reload::Always => None,
             Reload::IfChanged => self.data.suite_version.clone(),
         };
         self.load(
             async move {
-                let version = db.suite_version().await?;
+                let version = db.suite_version(gym).await?;
                 if held.as_ref() == Some(&version) {
                     return Ok(None);
                 }
-                Ok(Some((version, suite_status(&db).await?)))
+                Ok(Some((version, suite_status(&db, gym).await?)))
             },
             |r: anyhow::Result<Option<(SuiteVersion, SuiteStatus)>>| {
                 Message::SuiteStatusLoaded(r.map_err(db_err("load_suite_status")))
@@ -237,6 +251,7 @@ impl HardyMonitorApp {
     /// default), so switching models needs no reload.
     pub(super) fn load_published_forecast(&mut self, reload: Reload) -> Task<Message> {
         let db = self.db.clone();
+        let gym = self.gym;
         let keys: Vec<String> = std::iter::once(hardy_ml::live::SELECTED)
             .chain(hardy_ml::suite::ModelId::ALL.iter().map(|id| id.key()))
             .map(ToString::to_string)
@@ -247,11 +262,11 @@ impl HardyMonitorApp {
         };
         self.load(
             async move {
-                let version = db.live_forecasts_version(&keys).await?;
+                let version = db.live_forecasts_version(gym, &keys).await?;
                 if held.as_ref() == Some(&version) {
                     return Ok(None);
                 }
-                Ok(Some((version, db.live_forecasts(&keys).await?)))
+                Ok(Some((version, db.live_forecasts(gym, &keys).await?)))
             },
             |r: anyhow::Result<Option<(LiveForecastsVersion, Vec<LiveForecast>)>>| {
                 Message::PublishedForecastLoaded(r.map_err(db_err("live_forecasts")))
@@ -262,12 +277,13 @@ impl HardyMonitorApp {
     /// Asks the daemon for a forecast run now.
     pub(super) fn request_forecast_run(&mut self) -> Task<Message> {
         let db = self.db.clone();
+        let gym = self.gym;
         let now = self.clock.now_utc();
         self.load(
             async move {
                 db.request_retrain(now).await?;
-                let version = db.suite_version().await?;
-                Ok(Some((version, suite_status(&db).await?)))
+                let version = db.suite_version(gym).await?;
+                Ok(Some((version, suite_status(&db, gym).await?)))
             },
             |r: anyhow::Result<Option<(SuiteVersion, SuiteStatus)>>| {
                 Message::SuiteStatusLoaded(r.map_err(db_err("request_forecast_run")))
@@ -277,12 +293,13 @@ impl HardyMonitorApp {
 
     pub(super) fn export_csv(&mut self) -> Task<Message> {
         let db = self.db.clone();
+        let gym = self.gym;
         let clock = self.clock.clone();
         let output_dir = dirs::download_dir().unwrap_or_else(|| PathBuf::from("."));
         self.load(
             async move {
                 let path = db
-                    .export_to_csv(&output_dir, &*clock)
+                    .export_to_csv(gym, &output_dir, &*clock)
                     .await
                     .map_err(db_err("export_to_csv"))?;
                 Ok(path.to_string_lossy().to_string())
@@ -292,11 +309,14 @@ impl HardyMonitorApp {
     }
 }
 
-async fn suite_status(db: &hardy_core::Database) -> anyhow::Result<SuiteStatus> {
+async fn suite_status(
+    db: &hardy_core::Database,
+    gym: hardy_core::GymId,
+) -> anyhow::Result<SuiteStatus> {
     Ok(SuiteStatus {
-        records: db.model_records().await?,
-        benchmark: db.latest_benchmark().await?,
-        selection: db.forecast_selection().await?,
+        records: db.model_records(gym).await?,
+        benchmark: db.latest_benchmark(gym).await?,
+        selection: db.forecast_selection(gym).await?,
         state: db.get_ml_state().await?,
     })
 }

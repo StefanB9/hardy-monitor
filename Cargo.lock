@@ -3943,12 +3943,15 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "dotenvy",
  "hardy-core",
  "mimalloc",
+ "sqlx",
  "tokio",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "wiremock",
 ]
 
 [[package]]
