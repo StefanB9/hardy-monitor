@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE ml_state\n            SET last_attempt_at = $2,\n                retrain_requested_at = CASE\n                    WHEN retrain_requested_at <= $2 THEN NULL\n                    ELSE retrain_requested_at\n                END\n            WHERE gym_id = $1\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a6f4d236d5af6d2a7aa01cf2c1bc7812920d04bef1235a94af4fdeb1a1028a4c"
+}

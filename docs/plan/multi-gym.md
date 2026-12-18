@@ -131,6 +131,36 @@ New: `latest_readings_all()` (newest reading per gym, for the overview),
 - Live forecasts every quarter hour and the hourly accuracy log per open gym.
 - New gyms start with no history; their models fit once enough data exists.
 
+#### PR 2 details (agreed 2026-12-18)
+
+Found while planning: `ml_state` is one row, and its `last_attempt_at`
+decides whether the nightly run was tried since the last closing. Shared,
+one gym's attempt would suppress every other gym's run.
+
+- **`ml_state` per gym:** a second migration gives it `gym_id` (PK, references
+  `gyms`). The existing row goes to gym 3, the other gyms get empty rows, and
+  `upsert_gyms` adds rows for new gyms. The down migration keeps gym 3's row.
+  `get_ml_state`, `request_retrain`, `start_training_attempt` and the
+  finish/error updates take the gym. The GUI's "Train model" requests the
+  viewed gym (FFB until PR 3).
+- **One `ForecastService` per gym**, all kept in memory (agreed: about six
+  times today's memory use).
+- **One run at a time:** `ForecastService::tick` gets a `may_start` flag, and
+  finished runs are always collected. The forecaster passes `true` only while
+  no gym is running or backfilling, so gyms take turns (in config order when
+  several are due). Each gym's nightly run is due 15 minutes after its own
+  closing: Gauting 22:45, FFB/Landsberg/Greifenberg 23:15, Germering and The
+  Gym 00:15.
+- **Backfill:** at start-up, queued for every gym without forecast history
+  (all of them with `--backfill`), and run one gym at a time under the same
+  rule.
+- **Live forecasts:** every quarter hour for each open gym, and for all gyms
+  once at start-up. Hourly accuracy log per gym.
+- **Terminal:** the progress bars and log lines name the gym. The status
+  line shows each gym's state in short form.
+- **New gyms** start with too little history and stay "waiting" (the
+  existing status) until they have enough data.
+
 ### Alerts
 
 - `alert_settings` per gym; the GUI edits the selected gym's row.

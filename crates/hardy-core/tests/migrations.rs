@@ -11,6 +11,7 @@ use sqlx::{PgPool, migrate::Migrator};
 
 const DATA_INTEGRITY_VERSION: i64 = 20_261_006_164_725;
 const MULTI_GYM_VERSION: i64 = 20_261_218_193_541;
+const ML_STATE_PER_GYM_VERSION: i64 = 20_261_218_202_707;
 
 fn utc(s: &str) -> Result<DateTime<Utc>> {
     Ok(DateTime::parse_from_rfc3339(s)
@@ -218,7 +219,7 @@ const ML_MODELS_VERSION: i64 = 20_261_006_191_435;
 async fn test_ml_models_migration_seeds_state_and_reverts() -> Result<()> {
     let raw = common::RawTestDatabase::new().await?;
     let migrator = sqlx::migrate!("../../migrations");
-    migrator.run(&raw.pool).await?;
+    migrate_before(&raw.pool, ML_STATE_PER_GYM_VERSION).await?;
 
     let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ml_state")
         .fetch_one(&raw.pool)
@@ -471,6 +472,61 @@ async fn test_multi_gym_migration_reverts_to_fuerstenfeldbruck() -> Result<()> {
 
     // And forward again.
     migrator.run(&raw.pool).await.context("re-apply")?;
+    raw.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_ml_state_per_gym_migration_gives_every_gym_a_row() -> Result<()> {
+    let raw = common::RawTestDatabase::new().await?;
+    migrate_before(&raw.pool, ML_STATE_PER_GYM_VERSION).await?;
+    let attempt = utc("2024-06-17T21:15:00Z")?;
+    sqlx::query("UPDATE ml_state SET last_attempt_at = $1, last_error = 'too little data'")
+        .bind(attempt)
+        .execute(&raw.pool)
+        .await?;
+
+    sqlx::migrate!("../../migrations").run(&raw.pool).await?;
+
+    assert_eq!(count(&raw.pool, "SELECT COUNT(*) FROM ml_state").await?, 6);
+    let ffb: (Option<DateTime<Utc>>, Option<String>) =
+        sqlx::query_as("SELECT last_attempt_at, last_error FROM ml_state WHERE gym_id = 3")
+            .fetch_one(&raw.pool)
+            .await?;
+    assert_eq!(ffb, (Some(attempt), Some("too little data".to_string())));
+    let gauting: (Option<DateTime<Utc>>, Option<String>) =
+        sqlx::query_as("SELECT last_attempt_at, last_error FROM ml_state WHERE gym_id = 4")
+            .fetch_one(&raw.pool)
+            .await?;
+    assert_eq!(gauting, (None, None));
+    let unknown_gym = sqlx::query("INSERT INTO ml_state (gym_id) VALUES (99)")
+        .execute(&raw.pool)
+        .await;
+    assert!(unknown_gym.is_err(), "state rows belong to known gyms");
+
+    raw.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_ml_state_per_gym_migration_reverts_to_fuerstenfeldbruck() -> Result<()> {
+    let raw = common::RawTestDatabase::new().await?;
+    let migrator = sqlx::migrate!("../../migrations");
+    migrator.run(&raw.pool).await?;
+    sqlx::query("UPDATE ml_state SET last_error = 'gym ' || gym_id")
+        .execute(&raw.pool)
+        .await?;
+
+    migrator
+        .undo(&raw.pool, ML_STATE_PER_GYM_VERSION - 1)
+        .await
+        .context("down migration applies")?;
+
+    let rows: Vec<(i16, Option<String>)> = sqlx::query_as("SELECT id, last_error FROM ml_state")
+        .fetch_all(&raw.pool)
+        .await?;
+    assert_eq!(rows, [(1, Some("gym 3".to_string()))]);
+
     raw.cleanup().await;
     Ok(())
 }

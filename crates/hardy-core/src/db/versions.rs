@@ -71,7 +71,7 @@ impl Database {
                     AS selected_at,
                 (SELECT COUNT(*) FROM forecast_selection WHERE gym_id = $1) AS "selections!"
             FROM ml_state s
-            WHERE s.id = 1
+            WHERE s.gym_id = $1
             "#,
             gym.get()
         )

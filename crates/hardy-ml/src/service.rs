@@ -118,7 +118,7 @@ impl ForecastService {
     }
 
     /// Loads stored fits, intervals and the selection from the last run.
-    #[tracing::instrument(skip_all)]
+    #[tracing::instrument(skip_all, fields(gym = %self.gym))]
     pub async fn load(&mut self, db: &Database) -> Result<()> {
         for record in db.model_records(self.gym).await? {
             if let Some(id) = ModelId::from_key(&record.model) {
@@ -152,7 +152,7 @@ impl ForecastService {
             self.intervals = intervals_from_scores(&run.scores);
         }
         let interrupted = db
-            .get_ml_state()
+            .get_ml_state(self.gym)
             .await?
             .last_attempt_at
             .is_some_and(|attempt| self.last_run_at.is_none_or(|run| attempt > run));
@@ -259,9 +259,10 @@ impl ForecastService {
     }
 
     /// Collects a finished run (storing its results and publishing fresh
-    /// forecasts) and starts a new one if due. Never waits for a run.
-    #[tracing::instrument(skip_all)]
-    pub async fn tick(&mut self, db: &Database, now: DateTime<Utc>) -> Result<()> {
+    /// forecasts) and, if `may_start`, starts a new one when due; a due run
+    /// that may not start waits for a later tick. Never waits for a run.
+    #[tracing::instrument(skip_all, fields(gym = %self.gym, may_start))]
+    pub async fn tick(&mut self, db: &Database, now: DateTime<Utc>, may_start: bool) -> Result<()> {
         if !self.config.enabled {
             return Ok(());
         }
@@ -270,7 +271,7 @@ impl ForecastService {
             self.finish(db, running.started_at, result, now).await?;
             self.publish(db, now).await?;
         }
-        if self.collect_backfill().await || self.running.is_some() {
+        if self.collect_backfill().await || self.running.is_some() || !may_start {
             return Ok(());
         }
 
@@ -279,7 +280,7 @@ impl ForecastService {
         let reason = if let Some(reason) = self.run_at_once {
             Some(reason)
         } else {
-            let state = db.get_ml_state().await?;
+            let state = db.get_ml_state(self.gym).await?;
             retrain_due(now, &self.schedule, last_run, &state)
         };
         let Some(reason) = reason else {
@@ -287,7 +288,7 @@ impl ForecastService {
         };
         self.run_at_once = None;
         tracing::info!(?reason, "starting the nightly forecast run");
-        db.start_training_attempt(now).await?;
+        db.start_training_attempt(self.gym, now).await?;
         self.running = Some(Running {
             started_at: now,
             handle: self.spawn_run(db, now),
@@ -297,7 +298,7 @@ impl ForecastService {
 
     /// Runs the nightly work to completion and publishes forecasts.
     pub async fn run_now(&mut self, db: &Database, now: DateTime<Utc>) -> Result<()> {
-        db.start_training_attempt(now).await?;
+        db.start_training_attempt(self.gym, now).await?;
         let result = self
             .spawn_run(db, now)
             .await
@@ -350,7 +351,8 @@ impl ForecastService {
             Ok(outcome) => outcome,
             Err(e) => {
                 tracing::error!(error = %format!("{e:#}"), "nightly forecast run failed");
-                db.finish_training_attempt(Some(&format!("{e:#}"))).await?;
+                db.finish_training_attempt(self.gym, Some(&format!("{e:#}")))
+                    .await?;
                 return Ok(());
             }
         };
@@ -389,7 +391,7 @@ impl ForecastService {
             .await?;
             tracing::debug!(logged, slots, "newest benchmark day added to the history");
         }
-        db.finish_training_attempt(None).await?;
+        db.finish_training_attempt(self.gym, None).await?;
 
         self.intervals = intervals_from_scores(&run.scores);
         self.selection = outcome.selection;

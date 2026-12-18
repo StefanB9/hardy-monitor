@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ml_state SET retrain_requested_at = $2 WHERE gym_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fb3b8b4f35a274ed461016c38e1de357dc634dd0b5dd87644cb9a4a33edb896c"
+}

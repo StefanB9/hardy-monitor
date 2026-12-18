@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                s.retrain_requested_at,\n                s.last_attempt_at,\n                s.last_error,\n                (SELECT MAX(updated_at) FROM forecast_models WHERE gym_id = $1)\n                    AS models_updated_at,\n                (SELECT COUNT(*) FROM forecast_models WHERE gym_id = $1) AS \"models!\",\n                (SELECT MAX(id) FROM benchmark_runs WHERE gym_id = $1) AS latest_run,\n                (SELECT MAX(selected_at) FROM forecast_selection WHERE gym_id = $1)\n                    AS selected_at,\n                (SELECT COUNT(*) FROM forecast_selection WHERE gym_id = $1) AS \"selections!\"\n            FROM ml_state s\n            WHERE s.id = 1\n            ",
+  "query": "\n            SELECT\n                s.retrain_requested_at,\n                s.last_attempt_at,\n                s.last_error,\n                (SELECT MAX(updated_at) FROM forecast_models WHERE gym_id = $1)\n                    AS models_updated_at,\n                (SELECT COUNT(*) FROM forecast_models WHERE gym_id = $1) AS \"models!\",\n                (SELECT MAX(id) FROM benchmark_runs WHERE gym_id = $1) AS latest_run,\n                (SELECT MAX(selected_at) FROM forecast_selection WHERE gym_id = $1)\n                    AS selected_at,\n                (SELECT COUNT(*) FROM forecast_selection WHERE gym_id = $1) AS \"selections!\"\n            FROM ml_state s\n            WHERE s.gym_id = $1\n            ",
   "describe": {
     "columns": [
       {
@@ -83,5 +83,5 @@
       null
     ]
   },
-  "hash": "b793b002b74adc8af64947113de63aefb6c34c90676072f3067f86ed11354ce6"
+  "hash": "bf709cace3333ed1cfcecb400244e1beddf6f15a0e66ae6882b0918be25ad5ba"
 }

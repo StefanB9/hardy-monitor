@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, TimeDelta, Utc};
 
 use super::Database;
+use crate::GymId;
 
 /// Training coordination state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -96,11 +97,14 @@ impl Database {
         Ok(())
     }
 
-    /// Training coordination state (retrain requests, last attempt).
-    #[tracing::instrument(skip_all, fields(db.operation = "get_ml_state"))]
-    pub async fn get_ml_state(&self) -> Result<MlState> {
+    /// `gym`'s training coordination state (retrain requests, last
+    /// attempt).
+    #[tracing::instrument(skip_all, fields(db.operation = "get_ml_state", %gym))]
+    pub async fn get_ml_state(&self, gym: GymId) -> Result<MlState> {
         let row = sqlx::query!(
-            "SELECT retrain_requested_at, last_attempt_at, last_error FROM ml_state WHERE id = 1"
+            "SELECT retrain_requested_at, last_attempt_at, last_error FROM ml_state WHERE gym_id \
+             = $1",
+            gym.get()
         )
         .fetch_one(&self.pool)
         .await
@@ -112,11 +116,12 @@ impl Database {
         })
     }
 
-    /// Asks the daemon to retrain soon.
-    #[tracing::instrument(skip_all, fields(db.operation = "request_retrain"))]
-    pub async fn request_retrain(&self, now: DateTime<Utc>) -> Result<()> {
+    /// Asks the forecaster to retrain `gym`'s models soon.
+    #[tracing::instrument(skip_all, fields(db.operation = "request_retrain", %gym))]
+    pub async fn request_retrain(&self, gym: GymId, now: DateTime<Utc>) -> Result<()> {
         sqlx::query!(
-            "UPDATE ml_state SET retrain_requested_at = $1 WHERE id = 1",
+            "UPDATE ml_state SET retrain_requested_at = $2 WHERE gym_id = $1",
+            gym.get(),
             now
         )
         .execute(&self.pool)
@@ -125,19 +130,21 @@ impl Database {
         Ok(())
     }
 
-    /// Records that training starts now; consumes requests made up to now.
-    #[tracing::instrument(skip_all, fields(db.operation = "start_training_attempt"))]
-    pub async fn start_training_attempt(&self, now: DateTime<Utc>) -> Result<()> {
+    /// Records that `gym`'s training starts now; consumes requests made up
+    /// to now.
+    #[tracing::instrument(skip_all, fields(db.operation = "start_training_attempt", %gym))]
+    pub async fn start_training_attempt(&self, gym: GymId, now: DateTime<Utc>) -> Result<()> {
         sqlx::query!(
             r#"
             UPDATE ml_state
-            SET last_attempt_at = $1,
+            SET last_attempt_at = $2,
                 retrain_requested_at = CASE
-                    WHEN retrain_requested_at <= $1 THEN NULL
+                    WHEN retrain_requested_at <= $2 THEN NULL
                     ELSE retrain_requested_at
                 END
-            WHERE id = 1
+            WHERE gym_id = $1
             "#,
+            gym.get(),
             now
         )
         .execute(&self.pool)
@@ -146,13 +153,17 @@ impl Database {
         Ok(())
     }
 
-    /// Records the outcome of the current attempt (`None` = success).
-    #[tracing::instrument(skip_all, fields(db.operation = "finish_training_attempt"))]
-    pub async fn finish_training_attempt(&self, error: Option<&str>) -> Result<()> {
-        sqlx::query!("UPDATE ml_state SET last_error = $1 WHERE id = 1", error)
-            .execute(&self.pool)
-            .await
-            .context("Failed to record training result")?;
+    /// Records the outcome of `gym`'s current attempt (`None` = success).
+    #[tracing::instrument(skip_all, fields(db.operation = "finish_training_attempt", %gym))]
+    pub async fn finish_training_attempt(&self, gym: GymId, error: Option<&str>) -> Result<()> {
+        sqlx::query!(
+            "UPDATE ml_state SET last_error = $2 WHERE gym_id = $1",
+            gym.get(),
+            error
+        )
+        .execute(&self.pool)
+        .await
+        .context("Failed to record training result")?;
         Ok(())
     }
 }
