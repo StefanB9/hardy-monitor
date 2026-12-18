@@ -172,12 +172,12 @@ async fn test_tick_runs_in_the_background_when_models_are_new() -> Result<()> {
     service.load(&tdb.db).await?;
     let now = local(3, 12, 0)?;
 
-    service.tick(&tdb.db, now).await?;
+    service.tick(&tdb.db, now, true).await?;
     let started = service.is_running();
     let finished = tokio::time::timeout(Duration::from_secs(120), async {
         while service.is_running() {
             tokio::time::sleep(Duration::from_millis(50)).await;
-            service.tick(&tdb.db, now).await?;
+            service.tick(&tdb.db, now, true).await?;
         }
         anyhow::Ok(())
     })
@@ -215,7 +215,9 @@ async fn test_an_unreadable_stored_model_is_refitted() -> Result<()> {
         .await?;
     let mut restarted = service();
     restarted.load(&tdb.db).await?;
-    restarted.tick(&tdb.db, now + TimeDelta::hours(7)).await?;
+    restarted
+        .tick(&tdb.db, now + TimeDelta::hours(7), true)
+        .await?;
     let started = restarted.is_running();
     tdb.cleanup().await;
 
@@ -235,12 +237,65 @@ async fn test_a_run_interrupted_by_a_restart_is_rerun() -> Result<()> {
     let mut restarted = service();
     restarted.load(&tdb.db).await?;
     restarted
-        .tick(&tdb.db, started + TimeDelta::minutes(5))
+        .tick(&tdb.db, started + TimeDelta::minutes(5), true)
         .await?;
     let running = restarted.is_running();
     tdb.cleanup().await;
 
     assert!(running, "the interrupted run starts again");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_tick_holds_back_a_due_run_until_it_may_start() -> Result<()> {
+    let tdb = common::TestDatabase::new().await?;
+    insert_days(&tdb.db, 3).await?;
+    service().run_now(&tdb.db, local(3, 12, 0)?).await?;
+    let started = local(3, 23, 20)?;
+    tdb.db.start_training_attempt(common::GYM, started).await?;
+    let mut restarted = service();
+    restarted.load(&tdb.db).await?;
+
+    // Another gym is busy: the interrupted run waits, and no attempt is
+    // recorded.
+    let later = started + TimeDelta::minutes(5);
+    restarted.tick(&tdb.db, later, false).await?;
+    let held = restarted.is_running();
+    let attempt = tdb.db.get_ml_state(common::GYM).await?.last_attempt_at;
+    restarted
+        .tick(&tdb.db, later + TimeDelta::minutes(1), true)
+        .await?;
+    let running = restarted.is_running();
+    tdb.cleanup().await;
+
+    assert!(!held, "no run starts while another gym is busy");
+    assert_eq!(attempt, Some(started));
+    assert!(running, "the run starts once it may");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_tick_collects_a_finished_run_even_when_none_may_start() -> Result<()> {
+    let tdb = common::TestDatabase::new().await?;
+    insert_days(&tdb.db, 3).await?;
+    let mut service = service();
+    service.load(&tdb.db).await?;
+    let now = local(3, 12, 0)?;
+
+    service.tick(&tdb.db, now, true).await?;
+    let finished = tokio::time::timeout(Duration::from_secs(120), async {
+        while service.is_running() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            service.tick(&tdb.db, now, false).await?;
+        }
+        anyhow::Ok(())
+    })
+    .await;
+    let run = tdb.db.latest_benchmark(common::GYM).await?;
+    tdb.cleanup().await;
+
+    finished.context("run finishes")??;
+    assert!(run.is_some(), "the finished run is stored");
     Ok(())
 }
 
@@ -262,7 +317,9 @@ async fn test_models_added_by_an_update_run_at_once() -> Result<()> {
     let mut updated = service();
     updated.load(&tdb.db).await?;
     // Well within the retry spacing for missing models.
-    updated.tick(&tdb.db, now + TimeDelta::minutes(30)).await?;
+    updated
+        .tick(&tdb.db, now + TimeDelta::minutes(30), true)
+        .await?;
     let running = updated.is_running();
     tdb.cleanup().await;
 
@@ -299,7 +356,7 @@ async fn test_ensembles_are_stored_reloaded_and_published() -> Result<()> {
     let mut restarted = make();
     restarted.load(&tdb.db).await?;
     restarted
-        .tick(&tdb.db, now + TimeDelta::minutes(30))
+        .tick(&tdb.db, now + TimeDelta::minutes(30), true)
         .await?;
     let running = restarted.is_running();
     let later = local(8, 10, 0)?;
@@ -339,12 +396,12 @@ async fn test_backfill_stores_every_day_and_holds_back_the_nightly_run() -> Resu
     service.start_backfill(&tdb.db, now);
     let started = service.is_backfilling();
     // New models would start a run at once, but the backfill comes first.
-    service.tick(&tdb.db, now).await?;
+    service.tick(&tdb.db, now, true).await?;
     let nightly_meanwhile = service.is_running();
     let finished = tokio::time::timeout(Duration::from_secs(120), async {
         while service.is_backfilling() {
             tokio::time::sleep(Duration::from_millis(50)).await;
-            service.tick(&tdb.db, now).await?;
+            service.tick(&tdb.db, now, true).await?;
         }
         anyhow::Ok(())
     })

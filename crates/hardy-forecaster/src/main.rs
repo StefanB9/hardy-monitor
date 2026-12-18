@@ -123,7 +123,7 @@ async fn run(config: &AppConfig, terminal: &Arc<Terminal>, backfill: bool) -> Re
         }
         let busy = |s: &ForecastService| s.is_running() || s.is_backfilling();
         let was_busy = busy(&service);
-        if let Err(e) = service.tick(&database, now).await {
+        if let Err(e) = service.tick(&database, now, true).await {
             tracing::warn!(error = %format!("{e:#}"), "forecast run failed");
         }
         if was_busy && !busy(&service) {
