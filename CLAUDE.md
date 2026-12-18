@@ -10,7 +10,7 @@ Cargo workspace with 5 members:
 hardy-monitor/                         (workspace root)
 ├── Cargo.toml                         [workspace] manifest — all dependency versions here
 ├── config.toml                        Documented example configuration
-├── migrations/                        sqlx migrations: occupancy_logs (+ quarantine), alert_settings,
+├── migrations/                        sqlx migrations: gyms, occupancy_logs (+ quarantine), alert_settings,
 │                                      ml_state, repair_state, forecast_log, forecast suite (forecast_models,
 │                                      benchmark_runs / _models / _scores, forecast_selection, live_forecasts),
 │                                      forecast_history, forecaster_lease
@@ -30,11 +30,12 @@ hardy-monitor/                         (workspace root)
 │   │   │   ├── api.rs                 GymApiClient (reqwest HTTP)
 │   │   │   ├── cli.rs                 Command-line options shared by daemon and GUI (--console)
 │   │   │   ├── config/                AppConfig + load (TOML + env var); one file per section group;
-│   │   │   │                          validation.rs
-│   │   │   ├── db/                    Database (sqlx PgPool): readings, averages, export (CSV), alert settings,
+│   │   │   │                          gyms.rs: [[gyms]] list (ids, URLs, hours); validation.rs
+│   │   │   ├── db/                    Database (sqlx PgPool), per gym: gyms, readings, averages, export (CSV), alert settings,
 │   │   │   │                          ml state, suite (model states), benchmark, live forecasts, repair state,
 │   │   │   │                          forecast log, forecast history; schema.rs: migrations + version check
 │   │   │   ├── error.rs               AppError, NetworkErrorKind, DatabaseError (thiserror)
+│   │   │   ├── gym.rs                 GymId (the endpoint's stud_nr), GymKey (short name in commands)
 │   │   │   ├── health.rs              HealthMonitor: outage / resumed messages for the daemon
 │   │   │   ├── ntfy.rs                ntfy client (publish, poll)
 │   │   │   ├── repair/                DataRepairer; steps.rs: gap filling, outliers, smoothing, boundaries;
@@ -66,14 +67,15 @@ hardy-monitor/                         (workspace root)
 │   │   │                              rows), service, retrain, confidence, progress (stage reporting)
 │   │   └── tests/service.rs           Nightly run and live publishing against a real database
 │   │
-│   ├── hardy-daemon/                  (binary — headless fetch loop for a small cloud instance; the only
-│   │   │                              process that migrates; no forecasting)
+│   ├── hardy-daemon/                  (binary — headless fetch loop for all configured gyms on a small
+│   │   │                              cloud instance; the only process that migrates; no forecasting)
 │   │   └── src/
 │   │       ├── main.rs                Startup and the fetch loop
-│   │       ├── cycle.rs               One fetch cycle: fetch, store, log (shutdown grace)
+│   │       ├── cycle.rs               One fetch cycle: every open gym at once, store, log (shutdown grace)
+│       ├── gyms.rs                The monitored gyms: client, hours, outage tracking, nightly repair
 │   │       ├── timing.rs              Minute alignment and drift correction
 │   │       ├── connect.rs             Database connect with retry, health and schema checks
-│   │       ├── upkeep.rs              Nightly repair, schema check
+│   │       ├── upkeep.rs              Nightly repair per gym, schema check
 │   │       └── logging.rs             tracing setup (console / rotated file)
 │   │
 │   ├── hardy-forecaster/              (binary — long-running forecasting on a stronger machine; one at a

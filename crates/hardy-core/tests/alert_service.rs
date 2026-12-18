@@ -273,6 +273,32 @@ async fn test_alert_service_no_alert_when_disarmed() -> Result<()> {
 }
 
 #[tokio::test]
+async fn test_alert_service_names_the_gym_in_its_health_events() -> Result<()> {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/alerts"))
+        .and(header("Title", HEALTH_TITLE))
+        .and(body_string_contains(
+            "Gauting: No readings stored since 20:39",
+        ))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let svc = service(&server, false, local(20, 0)?)?;
+    svc.publish_gym_health(
+        "Gauting",
+        &HealthEvent::Down {
+            since: local(20, 39)?,
+            reason: "insert failed".to_string(),
+        },
+    )
+    .await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_alert_service_publishes_health_events_in_gym_time() -> Result<()> {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

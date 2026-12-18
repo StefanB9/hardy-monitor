@@ -153,6 +153,14 @@ impl AlertService {
             .await;
     }
 
+    /// Sends a health message about one gym's readings, starting with the
+    /// gym's name so outages at different gyms can be told apart.
+    #[tracing::instrument(skip(self, event))]
+    pub async fn publish_gym_health(&self, gym_name: &str, event: &HealthEvent) {
+        let body = format!("{gym_name}: {}", event.body(self.schedule.timezone()));
+        self.publish_titled(HEALTH_TITLE, &body).await;
+    }
+
     /// Delivery failures are logged, never propagated: alerts must not
     /// disturb data collection.
     async fn publish(&self, body: &str) {
