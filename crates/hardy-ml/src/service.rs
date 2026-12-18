@@ -152,7 +152,7 @@ impl ForecastService {
             self.intervals = intervals_from_scores(&run.scores);
         }
         let interrupted = db
-            .get_ml_state()
+            .get_ml_state(self.gym)
             .await?
             .last_attempt_at
             .is_some_and(|attempt| self.last_run_at.is_none_or(|run| attempt > run));
@@ -279,7 +279,7 @@ impl ForecastService {
         let reason = if let Some(reason) = self.run_at_once {
             Some(reason)
         } else {
-            let state = db.get_ml_state().await?;
+            let state = db.get_ml_state(self.gym).await?;
             retrain_due(now, &self.schedule, last_run, &state)
         };
         let Some(reason) = reason else {
@@ -287,7 +287,7 @@ impl ForecastService {
         };
         self.run_at_once = None;
         tracing::info!(?reason, "starting the nightly forecast run");
-        db.start_training_attempt(now).await?;
+        db.start_training_attempt(self.gym, now).await?;
         self.running = Some(Running {
             started_at: now,
             handle: self.spawn_run(db, now),
@@ -297,7 +297,7 @@ impl ForecastService {
 
     /// Runs the nightly work to completion and publishes forecasts.
     pub async fn run_now(&mut self, db: &Database, now: DateTime<Utc>) -> Result<()> {
-        db.start_training_attempt(now).await?;
+        db.start_training_attempt(self.gym, now).await?;
         let result = self
             .spawn_run(db, now)
             .await
@@ -350,7 +350,8 @@ impl ForecastService {
             Ok(outcome) => outcome,
             Err(e) => {
                 tracing::error!(error = %format!("{e:#}"), "nightly forecast run failed");
-                db.finish_training_attempt(Some(&format!("{e:#}"))).await?;
+                db.finish_training_attempt(self.gym, Some(&format!("{e:#}")))
+                    .await?;
                 return Ok(());
             }
         };
@@ -389,7 +390,7 @@ impl ForecastService {
             .await?;
             tracing::debug!(logged, slots, "newest benchmark day added to the history");
         }
-        db.finish_training_attempt(None).await?;
+        db.finish_training_attempt(self.gym, None).await?;
 
         self.intervals = intervals_from_scores(&run.scores);
         self.selection = outcome.selection;

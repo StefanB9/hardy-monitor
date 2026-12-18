@@ -86,7 +86,7 @@ async fn test_run_now_stores_states_benchmark_selection_and_forecasts() -> Resul
     let records = tdb.db.model_records(common::GYM).await?;
     let run = tdb.db.latest_benchmark(common::GYM).await?;
     let selection = tdb.db.forecast_selection(common::GYM).await?;
-    let state = tdb.db.get_ml_state().await?;
+    let state = tdb.db.get_ml_state(common::GYM).await?;
     let live = tdb
         .db
         .live_forecasts(common::GYM, &[SELECTED.to_string()])
@@ -230,7 +230,7 @@ async fn test_a_run_interrupted_by_a_restart_is_rerun() -> Result<()> {
     service().run_now(&tdb.db, local(3, 12, 0)?).await?;
     // After closing a run starts, then the daemon stops before it ends.
     let started = local(3, 23, 20)?;
-    tdb.db.start_training_attempt(started).await?;
+    tdb.db.start_training_attempt(common::GYM, started).await?;
 
     let mut restarted = service();
     restarted.load(&tdb.db).await?;

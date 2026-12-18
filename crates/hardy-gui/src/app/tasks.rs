@@ -281,7 +281,7 @@ impl HardyMonitorApp {
         let now = self.clock.now_utc();
         self.load(
             async move {
-                db.request_retrain(now).await?;
+                db.request_retrain(gym, now).await?;
                 let version = db.suite_version(gym).await?;
                 Ok(Some((version, suite_status(&db, gym).await?)))
             },
@@ -317,6 +317,6 @@ async fn suite_status(
         records: db.model_records(gym).await?,
         benchmark: db.latest_benchmark(gym).await?,
         selection: db.forecast_selection(gym).await?,
-        state: db.get_ml_state().await?,
+        state: db.get_ml_state(gym).await?,
     })
 }

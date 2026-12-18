@@ -5,7 +5,7 @@
 
 mod common;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use hardy_core::db::{BenchmarkRun, FitStatus, LiveForecast, ModelUpdate};
 
@@ -75,15 +75,22 @@ async fn test_suite_version_changes_with_a_run_request_and_attempt() -> Result<(
     let start = tdb.db.suite_version(common::GYM).await?;
     assert_eq!(tdb.db.suite_version(common::GYM).await?, start);
 
-    tdb.db.request_retrain(made(0)).await?;
+    // Another gym's request leaves this gym's version alone.
+    let gauting = hardy_core::GymId::new(4).context("gym id")?;
+    tdb.db.request_retrain(gauting, made(0)).await?;
+    assert_eq!(tdb.db.suite_version(common::GYM).await?, start);
+
+    tdb.db.request_retrain(common::GYM, made(0)).await?;
     let requested = tdb.db.suite_version(common::GYM).await?;
     assert_ne!(requested, start);
 
-    tdb.db.start_training_attempt(made(1)).await?;
+    tdb.db.start_training_attempt(common::GYM, made(1)).await?;
     let attempted = tdb.db.suite_version(common::GYM).await?;
     assert_ne!(attempted, requested);
 
-    tdb.db.finish_training_attempt(Some("failed")).await?;
+    tdb.db
+        .finish_training_attempt(common::GYM, Some("failed"))
+        .await?;
     let finished = tdb.db.suite_version(common::GYM).await?;
     assert_ne!(finished, attempted);
 

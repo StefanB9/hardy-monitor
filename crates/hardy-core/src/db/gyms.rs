@@ -10,7 +10,8 @@ use crate::{
 
 impl Database {
     /// Makes the configured gyms known to the database: adds new ones (with
-    /// a disarmed alert setting and an empty repair state), updates keys and
+    /// a disarmed alert setting and empty repair and forecasting states),
+    /// updates keys and
     /// names, and leaves gyms no longer configured and all settings as they
     /// are. Runs at the daemon's start-up, so it must be idempotent.
     #[tracing::instrument(skip_all, fields(db.operation = "upsert_gyms", count = gyms.len()))]
@@ -58,6 +59,17 @@ impl Database {
         .execute(&mut *tx)
         .await
         .context("failed to add the gyms' repair state")?;
+        sqlx::query!(
+            r#"
+            INSERT INTO ml_state (gym_id)
+            SELECT id FROM UNNEST($1::int2[]) AS g(id)
+            ON CONFLICT (gym_id) DO NOTHING
+            "#,
+            &ids
+        )
+        .execute(&mut *tx)
+        .await
+        .context("failed to add the gyms' forecasting state")?;
         tx.commit().await.context("failed to commit the gyms")?;
         Ok(())
     }

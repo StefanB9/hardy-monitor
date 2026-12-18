@@ -11,7 +11,7 @@ use hardy_core::{
     GymId, GymSchedule,
     alert::{AlertDuration, AlertSettings, SettingsSource},
     config::{GymConfig, ScheduleHours, default_gyms},
-    db::DataSource,
+    db::{DataSource, MlState},
 };
 
 fn utc(h: u32, mi: u32) -> Result<DateTime<Utc>> {
@@ -45,6 +45,7 @@ async fn test_upsert_gyms_adds_a_gym_with_its_settings_and_repair_state() -> Res
     assert!(!settings.enabled());
     let state = tdb.db.get_repair_state(gym(7)?).await?;
     assert_eq!(state.repaired_through, None);
+    assert_eq!(tdb.db.get_ml_state(gym(7)?).await?, MlState::default());
     let stored = tdb.db.gyms().await?;
     assert_eq!(stored.len(), 7);
     assert_eq!(

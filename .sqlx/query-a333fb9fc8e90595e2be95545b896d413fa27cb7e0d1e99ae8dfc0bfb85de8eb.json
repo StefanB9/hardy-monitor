@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT retrain_requested_at, last_attempt_at, last_error FROM ml_state WHERE id = 1",
+  "query": "SELECT retrain_requested_at, last_attempt_at, last_error FROM ml_state WHERE gym_id = $1",
   "describe": {
     "columns": [
       {
@@ -38,7 +38,9 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Int2"
+      ]
     },
     "nullable": [
       true,
@@ -46,5 +48,5 @@
       true
     ]
   },
-  "hash": "d6bb0239ff705a8cca7d944255e4c0efe1bfb680e61fdc97c14ac696d69d1d24"
+  "hash": "a333fb9fc8e90595e2be95545b896d413fa27cb7e0d1e99ae8dfc0bfb85de8eb"
 }
