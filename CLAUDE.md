@@ -45,7 +45,7 @@ hardy-monitor/                         (workspace root)
 │   │   │   │                          holidays (Easter)
 │   │   │   └── traits.rs              Clock, Notifier, SystemClock, MockClock, MockNotifier
 │   │   └── tests/                     Integration tests (TestDatabase / wiremock): api, api_errors,
-│   │                                  db_connect, db_readings, db_averages, db_alert_settings, db_models,
+│   │                                  db_connect, db_gyms, db_readings, db_averages, db_alert_settings, db_models,
 │   │                                  schema, migrations, repair, forecast_log, forecast_history,
 │   │                                  forecaster_lease, alert_service, ntfy,
 │   │                                  notifier, schedule_clock; common/mod.rs: TestDatabase and
@@ -99,10 +99,13 @@ hardy-monitor/                         (workspace root)
 │       └── src/
 │           ├── main.rs                Entry point, tray icon, iced runner
 │           ├── lib.rs                 Module declarations
-│           ├── app/                   HardyMonitorApp (mod), message (Message, ViewMode), update, data
+│           ├── app/                   HardyMonitorApp (mod), message (Message, ViewMode; results tagged with
+│           │                          their gym), update, gyms (overview, switching gym), data
 │           │                          (applying loaded data), data_tab (Data tab loads, period, scroll),
 │           │                          forecasts (Forecasts tab loads, sub-page, period, model picked),
 │           │                          maintenance (export/repair), view (shell), sidebar, tasks (DB loads)
+│           ├── gui_settings.rs        gui.json: the gym last shown (per computer)
+│           ├── gym_cards.rs           Overview cards: occupancy while open, opening state, today's line
 │           ├── style.rs               Design tokens: colours, occupancy scale, type/spacing scales
 │           ├── forecasting.rs         Forecast state: published forecast, model states, quiet window
 │           ├── leaderboard/           Forecast models table: benchmark error per horizon, standing;
@@ -118,10 +121,10 @@ hardy-monitor/                         (workspace root)
 │           ├── alerts.rs              Alert controls (shared settings, desktop popups)
 │           ├── notifier.rs            SystemNotifier (desktop popups)
 │           ├── widgets/               Canvas widgets: gauge, heatmap/ (grid.rs: WeekGrid; occupancy or error
-│           │                          scale), history_chart/
+│           │                          scale), sparkline (today's line on a card), history_chart/
 │           │                          (plot, layers, past forecast layer, axis), plot/ (line chart,
 │           │                          scatter plot)
-│           └── views/                 now/, week, data (readings table), insights, plan/, forecasts/
+│           └── views/                 gyms (overview), now/, week, data (readings table), insights, plan/, forecasts/
 │                                      (overview, models, model detail, leaderboard, hourly log, when &
 │                                      where, intervals & bias, misses & days),
 │                                      maintenance/ (repair, export), schema_notice, opening;

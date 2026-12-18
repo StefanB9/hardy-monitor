@@ -97,6 +97,8 @@ pub(crate) enum ErrorSource {
     ChartRangeInput,
     /// Invalid repair dates.
     RepairDatesInput,
+    /// The Gyms overview's readings.
+    Gyms,
 }
 
 /// The active error of each source, oldest raised first.

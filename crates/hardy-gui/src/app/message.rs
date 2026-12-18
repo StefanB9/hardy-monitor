@@ -2,6 +2,7 @@
 
 use chrono::{DateTime, NaiveDate, Utc};
 use hardy_core::{
+    GymId,
     alert::{AlertDuration, AlertSettings},
     db::{
         ForecastHistoryEntry, HorizonAccuracy, HourlyAverage, LiveForecast, LiveForecastsVersion,
@@ -47,6 +48,8 @@ pub enum ViewMode {
     Forecasts,
     /// Data repair and export.
     Maintenance,
+    /// Every gym at a glance; picks the gym the other views show.
+    Gyms,
 }
 
 impl ViewMode {
@@ -71,6 +74,7 @@ impl ViewMode {
             ViewMode::Plan => "Plan",
             ViewMode::Forecasts => "Forecasts",
             ViewMode::Maintenance => "Maintenance",
+            ViewMode::Gyms => "Gyms",
         }
     }
 
@@ -84,6 +88,7 @@ impl ViewMode {
             ViewMode::Plan => "◷",
             ViewMode::Forecasts => "◈",
             ViewMode::Maintenance => "⚙",
+            ViewMode::Gyms => "⌂",
         }
     }
 }
@@ -201,6 +206,15 @@ pub enum Message {
     /// Result of comparing the database schema with this build.
     SchemaChecked(Result<SchemaStatus, AppError>),
     RetrySchemaCheck,
+
+    /// A load's result, with the gym it was loaded for.
+    ForGym(GymId, Box<Message>),
+    /// A gym card clicked: show that gym.
+    GymSelected(GymId),
+    /// Every gym's newest reading, for the overview.
+    GymsLoaded(Result<Vec<(GymId, OccupancyLog)>, AppError>),
+    /// Every gym's readings of today so far, for the overview's cards.
+    GymDaysLoaded(Result<Vec<(GymId, Vec<OccupancyLog>)>, AppError>),
 }
 
 impl Message {
@@ -222,7 +236,10 @@ impl Message {
             | Message::PerformanceLoaded(..)
             | Message::FirstReadingLoaded(_)
             | Message::PlanAveragesLoaded(_)
-            | Message::DataLoaded(..) => true,
+            | Message::DataLoaded(..)
+            | Message::GymsLoaded(_)
+            | Message::GymDaysLoaded(_) => true,
+            Message::ForGym(_, inner) => inner.finishes_load(),
             Message::Tick
             | Message::FetchTick
             | Message::FetchAlignmentComplete
@@ -264,7 +281,37 @@ impl Message {
             | Message::PlanLengthSelected(_)
             | Message::PlanRangeChanged(..)
             | Message::SchemaChecked(_)
-            | Message::RetrySchemaCheck => false,
+            | Message::RetrySchemaCheck
+            | Message::GymSelected(_) => false,
+        }
+    }
+
+    /// Whether this is a result loaded for a gym other than `current`, to
+    /// be dropped: the user switched gyms while it loaded. Results of
+    /// actions the user started (export, repair) and of the overview's
+    /// loads (every gym) always apply.
+    pub(crate) fn is_stale_for(&self, current: GymId) -> bool {
+        match self {
+            Message::ForGym(gym, inner) => {
+                *gym != current
+                    && inner.finishes_load()
+                    && !matches!(
+                        **inner,
+                        Message::ExportCompleted(_)
+                            | Message::RepairCompleted(_)
+                            | Message::GymsLoaded(_)
+                            | Message::GymDaysLoaded(_)
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    /// The message itself, without the gym it was loaded for.
+    pub(crate) fn without_gym(self) -> Message {
+        match self {
+            Message::ForGym(_, inner) => inner.without_gym(),
+            other => other,
         }
     }
 }
@@ -330,6 +377,29 @@ mod tests {
     }
 
     #[test]
+    fn test_results_loaded_for_another_gym_are_stale() -> anyhow::Result<()> {
+        let (ffb, gauting) = (GymId::FUERSTENFELDBRUCK, GymId::new(4)?);
+        let for_gauting = |m: Message| Message::ForGym(gauting, Box::new(m));
+
+        assert!(for_gauting(Message::FetchCompleted(failed())).is_stale_for(ffb));
+        assert!(!for_gauting(Message::FetchCompleted(failed())).is_stale_for(gauting));
+        assert!(for_gauting(Message::AlertSettingsLoaded(failed())).is_stale_for(ffb));
+        // Results of actions the user started are always shown.
+        assert!(!for_gauting(Message::RepairCompleted(failed())).is_stale_for(ffb));
+        assert!(!for_gauting(Message::ExportCompleted(failed())).is_stale_for(ffb));
+        // So are the overview's loads, which cover every gym.
+        assert!(!for_gauting(Message::GymsLoaded(failed())).is_stale_for(ffb));
+        assert!(!Message::Tick.is_stale_for(ffb));
+
+        // A wrapped result still finishes its load.
+        assert!(for_gauting(Message::FetchCompleted(failed())).finishes_load());
+        assert!(!for_gauting(Message::Tick).finishes_load());
+        assert!(Message::GymsLoaded(failed()).finishes_load());
+        assert!(!Message::GymSelected(ffb).finishes_load());
+        Ok(())
+    }
+
+    #[test]
     fn test_views_in_sidebar_order() {
         let titles: Vec<_> = ViewMode::ALL.iter().map(|m| m.title()).collect();
         assert_eq!(
@@ -343,6 +413,11 @@ mod tests {
                 "Forecasts",
                 "Maintenance"
             ]
+        );
+        assert_eq!(ViewMode::Gyms.title(), "Gyms");
+        assert!(
+            !ViewMode::ALL.contains(&ViewMode::Gyms),
+            "the overview has its own entry"
         );
         assert_eq!(ViewMode::Forecasts.icon(), "◈");
         assert_eq!(ViewMode::Plan.icon(), "◷");

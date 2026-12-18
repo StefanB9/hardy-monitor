@@ -2,7 +2,7 @@
 
 use std::{fmt, str::FromStr};
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::error::AppError;
 
@@ -33,6 +33,12 @@ impl GymId {
 impl fmt::Display for GymId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
+    }
+}
+
+impl Serialize for GymId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
     }
 }
 
@@ -120,6 +126,17 @@ mod tests {
         let wrapper: Wrapper = toml::from_str("id = 5")?;
         assert_eq!(wrapper.id.get(), 5);
         assert!(toml::from_str::<Wrapper>("id = 0").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_gym_id_serializes_as_its_number() -> Result<()> {
+        let json = serde_json::to_string(&GymId::FUERSTENFELDBRUCK)?;
+        assert_eq!(json, "3");
+        assert_eq!(
+            serde_json::from_str::<GymId>(&json)?,
+            GymId::FUERSTENFELDBRUCK
+        );
         Ok(())
     }
 

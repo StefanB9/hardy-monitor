@@ -183,3 +183,30 @@ async fn test_gyms_alert_settings_and_repair_state_are_separate() -> Result<()> 
     tdb.cleanup().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn test_latest_readings_all_gives_each_gyms_newest_reading() -> Result<()> {
+    let tdb = common::TestDatabase::new().await?;
+    let (ffb, gauting, germering) = (GymId::FUERSTENFELDBRUCK, gym(4)?, gym(6)?);
+    tdb.db.insert_record(ffb, utc(8, 0)?, 40.0).await?;
+    tdb.db.insert_record(ffb, utc(8, 1)?, 41.0).await?;
+    tdb.db.insert_record(gauting, utc(7, 59)?, 20.0).await?;
+    // A closing anchor is no reading.
+    tdb.db
+        .batch_insert(gauting, &[(utc(8, 5)?, 0.0)], DataSource::Boundary)
+        .await?;
+
+    let latest = tdb.db.latest_readings_all().await?;
+    let summary: Vec<(i16, DateTime<Utc>, f64)> = latest
+        .iter()
+        .map(|(gym, log)| (gym.get(), log.timestamp, log.percentage))
+        .collect();
+    tdb.cleanup().await;
+
+    assert_eq!(
+        summary,
+        [(3, utc(8, 1)?, 41.0), (4, utc(7, 59)?, 20.0)],
+        "by gym; Germering ({germering}) has no reading"
+    );
+    Ok(())
+}

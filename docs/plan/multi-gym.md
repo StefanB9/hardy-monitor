@@ -180,6 +180,22 @@ one gym's attempt would suppress every other gym's run.
   starts.
 - Window title: "Hardy's Gym Monitor — <gym>".
 
+#### PR 3 details (agreed 2026-12-18)
+
+- **Gyms overview:** a card per configured gym with its current occupancy (on the
+  colour scale), open/closed or "24/7", and whether the reading is live or
+  stale. Today's line and the next quiet hour are added where the card has room.
+  The overview polls `latest_readings_all()` (newest reading per gym, one query).
+  Clicking a card selects the gym and opens **Now**.
+- **Selected gym:** every view, the tray (tooltip and status dot) and the
+  desktop popups follow it. Switching clears the loaded data and reloads it for
+  the new gym.
+- **Remembered:** the selected gym is kept per computer in `gui.json` next to
+  `plan.json`. The GUI opens on that gym's Now view, and on the overview only
+  on the first start (or when the remembered gym is no longer configured).
+- **Sidebar:** shows the selected gym's name with a "Gyms" entry back to the
+  overview. **Window title:** "Hardy's Gym Monitor — <gym>".
+
 ## Delivery
 
 Each step is a PR into `dev`, written test-first, with the pre-merge

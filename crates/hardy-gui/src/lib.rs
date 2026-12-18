@@ -3,6 +3,8 @@ pub mod app;
 pub(crate) mod data_table;
 pub mod forecasting;
 pub(crate) mod freshness;
+pub(crate) mod gui_settings;
+pub(crate) mod gym_cards;
 pub mod leaderboard;
 pub mod notifier;
 pub mod performance;

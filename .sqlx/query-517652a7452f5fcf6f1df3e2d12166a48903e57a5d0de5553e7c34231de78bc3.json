@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT DISTINCT ON (gym_id)\n                gym_id as \"gym_id!\",\n                id as \"id!\",\n                timestamp as \"timestamp!\",\n                percentage as \"percentage!\",\n                source as \"source!: DataSource\"\n            FROM occupancy_logs\n            WHERE source <> $1\n            ORDER BY gym_id, timestamp DESC\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "gym_id!",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "occupancy_logs",
+            "name": "gym_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "occupancy_logs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "timestamp!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "occupancy_logs",
+            "name": "timestamp"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "percentage!",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "occupancy_logs",
+            "name": "percentage"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "source!: DataSource",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "occupancy_logs",
+            "name": "source"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "517652a7452f5fcf6f1df3e2d12166a48903e57a5d0de5553e7c34231de78bc3"
+}

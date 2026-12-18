@@ -3,6 +3,7 @@
 mod data;
 mod data_tab;
 mod forecasts;
+mod gyms;
 mod loads;
 mod maintenance;
 mod message;
@@ -12,6 +13,7 @@ mod update;
 mod view;
 
 use std::{
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -44,6 +46,7 @@ use crate::{
     data_table::DataPeriod,
     forecasting::Forecasting,
     freshness::{Freshness, freshness},
+    gui_settings,
     leaderboard::Sort,
     plan_settings,
     planner::Planner,
@@ -98,6 +101,37 @@ struct MonitorState {
     suite_version: Option<SuiteVersion>,
 }
 
+impl MonitorState {
+    /// Nothing loaded yet.
+    fn new(config: &AppConfig) -> Self {
+        let horizon_hours = u32::try_from(config.ml.prediction_horizon_hours).unwrap_or(6);
+        let grace = TimeDelta::minutes(i64::from(config.notifications.opening_grace_minutes));
+        Self {
+            occupancy: None,
+            history: Vec::new(),
+            past_forecasts: Vec::new(),
+            last_update: None,
+            latest_reading_at: None,
+            week_grid: WeekGrid::default(),
+            week_days: Vec::new(),
+            insights: Vec::new(),
+            stats: None,
+            busy_ranges: Vec::new(),
+            quiet_ranges: Vec::new(),
+            week_busy: Vec::new(),
+            week_quiet: Vec::new(),
+            trend: None,
+            forecasting: Forecasting::new(horizon_hours, grace),
+            accuracy: None,
+            first_reading: None,
+            data_rows: Vec::new(),
+            plan: Planner::new(plan_settings::default_path()),
+            published_version: None,
+            suite_version: None,
+        }
+    }
+}
+
 struct UiState {
     pending: PendingLoads,
     chart_requests: LatestOnly,
@@ -129,11 +163,27 @@ struct UiState {
     is_window_visible: bool,
 }
 
+impl UiState {
+    /// Forgets every drawn canvas, for data of another gym.
+    fn clear_caches(&mut self) {
+        self.chart_cache.clear();
+        self.gauge_cache.clear();
+        self.heatmap_cache.clear();
+        self.heatmap_tooltip_cache.clear();
+        self.plan_cache.clear();
+    }
+}
+
 /// The desktop application.
 pub struct HardyMonitorApp {
     db: Arc<Database>,
     /// The gym every view shows.
     gym: GymId,
+    gym_name: String,
+    /// Where the selected gym is remembered (`None` if the OS has no
+    /// config directory).
+    gui_settings_path: Option<PathBuf>,
+    overview: gyms::Overview,
     config: Arc<AppConfig>,
     schedule: GymSchedule,
     clock: Arc<dyn Clock>,
@@ -163,49 +213,55 @@ impl HardyMonitorApp {
     ) -> (Self, Task<Message>) {
         let db = Arc::new(db);
         let now = clock.now_utc();
-        let (gym, schedule) = config.primary_gym().map_or_else(
-            |_| (GymId::FUERSTENFELDBRUCK, GymSchedule::default()),
-            |gym| (gym.id, gym.schedule(config.schedule.timezone)),
-        );
+        let gui_settings_path = gui_settings::default_path();
+        let remembered = gui_settings_path
+            .as_deref()
+            .map_or_else(gui_settings::GuiSettings::default, gui_settings::load)
+            .start_gym(&config.gyms);
+        // The remembered gym's Now view, or the overview (showing the
+        // primary gym behind it) on the first start.
+        let start_view = if remembered.is_some() {
+            ViewMode::Now
+        } else {
+            ViewMode::Gyms
+        };
+        let (gym, gym_name, schedule) = remembered
+            .and_then(|id| config.gym(id))
+            .map_or_else(|| config.primary_gym().ok(), Some)
+            .map_or_else(
+                || {
+                    (
+                        GymId::FUERSTENFELDBRUCK,
+                        String::new(),
+                        GymSchedule::default(),
+                    )
+                },
+                |gym| {
+                    (
+                        gym.id,
+                        gym.name.clone(),
+                        gym.schedule(config.schedule.timezone),
+                    )
+                },
+            );
         let gym_today = now.with_timezone(&schedule.timezone()).date_naive();
         let today_str = gym_today.format("%Y-%m-%d").to_string();
         let week_ago_str = (gym_today - TimeDelta::days(6))
             .format("%Y-%m-%d")
             .to_string();
 
-        let horizon_hours = u32::try_from(config.ml.prediction_horizon_hours).unwrap_or(6);
-        let grace = TimeDelta::minutes(i64::from(config.notifications.opening_grace_minutes));
         let app = Self {
             db,
             gym,
+            gym_name,
+            gui_settings_path,
+            overview: gyms::Overview::default(),
             schedule,
             clock,
             notifier,
             tray,
             errors: Errors::default(),
-            data: MonitorState {
-                occupancy: None,
-                history: Vec::new(),
-                past_forecasts: Vec::new(),
-                last_update: None,
-                latest_reading_at: None,
-                week_grid: WeekGrid::default(),
-                week_days: Vec::new(),
-                insights: Vec::new(),
-                stats: None,
-                busy_ranges: Vec::new(),
-                quiet_ranges: Vec::new(),
-                week_busy: Vec::new(),
-                week_quiet: Vec::new(),
-                trend: None,
-                forecasting: Forecasting::new(horizon_hours, grace),
-                accuracy: None,
-                first_reading: None,
-                data_rows: Vec::new(),
-                plan: Planner::new(plan_settings::default_path()),
-                published_version: None,
-                suite_version: None,
-            },
+            data: MonitorState::new(&config),
             ui: UiState {
                 pending: PendingLoads::default(),
                 chart_requests: LatestOnly::default(),
@@ -217,7 +273,7 @@ impl HardyMonitorApp {
                 heatmap_cache: Cache::new(),
                 heatmap_tooltip_cache: Cache::new(),
                 plan_cache: Cache::new(),
-                current_view: ViewMode::default(),
+                current_view: start_view,
                 analytics_range: AnalyticsRange::default(),
                 chart_range: ChartRange::default(),
                 leaderboard_sort: Sort::default(),
@@ -309,6 +365,8 @@ impl HardyMonitorApp {
             self.load_accuracy(),
             self.load_first_reading(),
             self.fetch_latest(),
+            self.load_gyms_overview(),
+            self.poll_gyms(),
         ])
     }
 
