@@ -43,16 +43,16 @@ fn logged(model: &str, index: usize, value: f64, band: Option<(f64, f64)>) -> Mo
 /// weeks before (so plain averages say 25 and last week says 20).
 async fn readings(tdb: &common::TestDatabase) -> Result<DateTime<Utc>> {
     let target = utc(10, 0)?;
-    tdb.db.insert_record(target, 40.0).await?;
+    tdb.db.insert_record(common::GYM, target, 40.0).await?;
     tdb.db
-        .insert_record(target - TimeDelta::days(7), 20.0)
+        .insert_record(common::GYM, target - TimeDelta::days(7), 20.0)
         .await?;
     tdb.db
-        .insert_record(target - TimeDelta::days(14), 30.0)
+        .insert_record(common::GYM, target - TimeDelta::days(14), 30.0)
         .await?;
     // Interpolated readings are not scored.
     tdb.db
-        .insert_with_source(utc(10, 30)?, 10.0, DataSource::Interpolated)
+        .insert_with_source(common::GYM, utc(10, 30)?, 10.0, DataSource::Interpolated)
         .await?;
     Ok(target)
 }
@@ -74,17 +74,23 @@ async fn test_model_forecast_errors_by_step_and_by_day() -> Result<()> {
     naive.forecast[4] = Some(50.0);
     naive.forecast[5] = Some(50.0);
     let rows = [naive, logged("selected", 3, 50.0, None)];
-    let added = tdb.db.save_model_forecasts(made_at, &rows).await?;
-    let again = tdb.db.save_model_forecasts(made_at, &rows).await?;
+    let added = tdb
+        .db
+        .save_model_forecasts(common::GYM, made_at, &rows)
+        .await?;
+    let again = tdb
+        .db
+        .save_model_forecasts(common::GYM, made_at, &rows)
+        .await?;
 
     let errors = tdb
         .db
-        .model_forecast_errors(utc(0, 0)?, utc(23, 0)?, Berlin)
+        .model_forecast_errors(common::GYM, utc(0, 0)?, utc(23, 0)?, Berlin)
         .await?;
     // Nothing for targets outside the period.
     let outside = tdb
         .db
-        .model_forecast_errors(utc(10, 15)?, utc(23, 0)?, Berlin)
+        .model_forecast_errors(common::GYM, utc(10, 15)?, utc(23, 0)?, Berlin)
         .await?;
     tdb.cleanup().await;
 
@@ -125,7 +131,10 @@ async fn test_model_forecasts_must_have_equal_lengths() -> Result<()> {
     let tdb = common::TestDatabase::new().await?;
     let mut short = logged("naive", 3, 36.0, None);
     short.low.pop();
-    let result = tdb.db.save_model_forecasts(utc(9, 0)?, &[short]).await;
+    let result = tdb
+        .db
+        .save_model_forecasts(common::GYM, utc(9, 0)?, &[short])
+        .await;
     tdb.cleanup().await;
     assert!(result.is_err());
     Ok(())
@@ -144,17 +153,20 @@ async fn test_scored_forecast_history_pairs_with_readings() -> Result<()> {
         high: Some(value + 6.0),
     };
     tdb.db
-        .save_forecast_history(&[
-            entry(target, 38.0),
-            // No reading, and only an interpolated one: not scored.
-            entry(utc(10, 15)?, 30.0),
-            entry(utc(10, 30)?, 30.0),
-        ])
+        .save_forecast_history(
+            common::GYM,
+            &[
+                entry(target, 38.0),
+                // No reading, and only an interpolated one: not scored.
+                entry(utc(10, 15)?, 30.0),
+                entry(utc(10, 30)?, 30.0),
+            ],
+        )
         .await?;
 
     let scored = tdb
         .db
-        .scored_forecast_history(utc(0, 0)?, utc(23, 0)?, Berlin)
+        .scored_forecast_history(common::GYM, utc(0, 0)?, utc(23, 0)?, Berlin)
         .await?;
     tdb.cleanup().await;
 
@@ -186,16 +198,24 @@ async fn test_logged_outcomes_line_up_forecasts_with_readings() -> Result<()> {
     selected.forecast[2] = Some(12.0);
     selected.forecast[3] = Some(15.0);
     tdb.db
-        .save_model_forecasts(made_at, &[selected, logged("naive", 0, 1.0, None)])
+        .save_model_forecasts(
+            common::GYM,
+            made_at,
+            &[selected, logged("naive", 0, 1.0, None)],
+        )
         .await?;
     // Another hour, outside the period.
     tdb.db
-        .save_model_forecasts(utc(12, 0)?, &[logged("selected", 0, 5.0, None)])
+        .save_model_forecasts(
+            common::GYM,
+            utc(12, 0)?,
+            &[logged("selected", 0, 5.0, None)],
+        )
         .await?;
 
     let outcomes = tdb
         .db
-        .logged_outcomes("selected", utc(0, 0)?, utc(11, 0)?)
+        .logged_outcomes(common::GYM, "selected", utc(0, 0)?, utc(11, 0)?)
         .await?;
     tdb.cleanup().await;
 

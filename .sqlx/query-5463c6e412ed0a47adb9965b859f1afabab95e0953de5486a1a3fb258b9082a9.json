@@ -1,0 +1,100 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT model, status, message, fitted_at, data_from, data_until, updated_at\n            FROM forecast_models\n            WHERE gym_id = $1\n            ORDER BY model\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "model",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "forecast_models",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "forecast_models",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "message",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "forecast_models",
+            "name": "message"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "fitted_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "forecast_models",
+            "name": "fitted_at"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "data_from",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "forecast_models",
+            "name": "data_from"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "data_until",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "forecast_models",
+            "name": "data_until"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "forecast_models",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "5463c6e412ed0a47adb9965b859f1afabab95e0953de5486a1a3fb258b9082a9"
+}

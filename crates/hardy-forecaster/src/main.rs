@@ -75,11 +75,14 @@ async fn run(config: &AppConfig, terminal: &Arc<Terminal>, backfill: bool) -> Re
     let mut keeper = lease::Keeper::new(Utc::now());
     tracing::info!(holder = lease.holder(), "forecaster lease claimed");
 
-    let schedule = config.primary_gym()?.schedule(config.schedule.timezone);
+    let gym = config.primary_gym()?;
+    let gym_id = gym.id;
+    let schedule = gym.schedule(config.schedule.timezone);
     let log_hours = u32::try_from(config.ml.prediction_horizon_hours)
         .context("ml.prediction_horizon_hours out of range")?;
     let progress: Arc<dyn Progress> = terminal.clone();
-    let mut service = ForecastService::new(&config.ml, schedule.clone()).with_progress(progress);
+    let mut service =
+        ForecastService::new(&config.ml, gym_id, schedule.clone()).with_progress(progress);
     terminal.status("loading the stored models…".to_string());
     if let Err(e) = service.load(&database).await {
         tracing::warn!(error = %format!("{e:#}"), "could not read the stored forecast models");
@@ -97,7 +100,7 @@ async fn run(config: &AppConfig, terminal: &Arc<Terminal>, backfill: bool) -> Re
         true,
     )
     .await;
-    match database.has_forecast_history().await {
+    match database.has_forecast_history(gym_id).await {
         Ok(stored) if backfill || !stored => service.start_backfill(&database, Utc::now()),
         Ok(_) => {}
         Err(e) => tracing::warn!(error = %format!("{e:#}"), "could not check the forecast history"),

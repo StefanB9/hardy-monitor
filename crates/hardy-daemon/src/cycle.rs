@@ -81,7 +81,7 @@ async fn fetch_and_store(
     let inserted = retry(&worker.fetch_policy, "insert_record", || async {
         worker
             .database
-            .insert_record(slot, percentage)
+            .insert_record(worker.api_client.gym(), slot, percentage)
             .await
             .map_err(|e| AppError::from_anyhow_sqlx(&e, "insert_record"))
     })

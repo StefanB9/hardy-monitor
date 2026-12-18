@@ -39,6 +39,7 @@ fn config(server: &MockServer, control: bool) -> NotificationConfig {
 
 fn service(server: &MockServer, control: bool, now: DateTime<Utc>) -> Result<AlertService> {
     AlertService::new(
+        common::GYM,
         &config(server, control),
         &NetworkConfig::default(),
         GymSchedule::default(),
@@ -93,7 +94,7 @@ async fn test_alert_service_on_command_arms_and_replies() -> Result<()> {
         .context("commands processed")?;
     assert_eq!(applied, 1);
 
-    let settings = tdb.db.get_alert_settings().await?;
+    let settings = tdb.db.get_alert_settings(common::GYM).await?;
     assert!(settings.is_active(local(12, 0)?));
     assert!(!settings.is_active(local(12, 1)?));
     assert_eq!(settings.threshold_percent(), 25.0);
@@ -115,7 +116,7 @@ async fn test_alert_service_off_and_status_commands() -> Result<()> {
         &GymSchedule::default(),
         SettingsSource::Gui,
     )?;
-    tdb.db.save_alert_settings(&armed).await?;
+    tdb.db.save_alert_settings(common::GYM, &armed).await?;
 
     mock_poll(
         &server,
@@ -138,7 +139,7 @@ async fn test_alert_service_off_and_status_commands() -> Result<()> {
 
     let mut svc = service(&server, true, start)?;
     assert_eq!(svc.process_commands(&tdb.db, local(10, 1)?).await?, 2);
-    assert!(!tdb.db.get_alert_settings().await?.enabled());
+    assert!(!tdb.db.get_alert_settings(common::GYM).await?.enabled());
 
     tdb.cleanup().await;
     Ok(())
@@ -162,10 +163,10 @@ async fn test_alert_service_invalid_command_replies_usage_and_keeps_settings() -
         .mount(&server)
         .await;
 
-    let before = tdb.db.get_alert_settings().await?;
+    let before = tdb.db.get_alert_settings(common::GYM).await?;
     let mut svc = service(&server, true, start)?;
     assert_eq!(svc.process_commands(&tdb.db, local(10, 1)?).await?, 0);
-    assert_eq!(tdb.db.get_alert_settings().await?, before);
+    assert_eq!(tdb.db.get_alert_settings(common::GYM).await?, before);
 
     tdb.cleanup().await;
     Ok(())
@@ -221,7 +222,7 @@ async fn test_alert_service_publishes_alert_once_per_dip() -> Result<()> {
         &GymSchedule::default(),
         SettingsSource::Gui,
     )?;
-    tdb.db.save_alert_settings(&armed).await?;
+    tdb.db.save_alert_settings(common::GYM, &armed).await?;
     Mock::given(method("POST"))
         .and(path("/alerts"))
         .and(body_string_contains("Quiet now: 20% (below 30%)"))

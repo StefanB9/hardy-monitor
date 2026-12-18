@@ -61,6 +61,7 @@ async fn run(config: &AppConfig) -> Result<()> {
     let gym = config.primary_gym()?;
     let schedule = gym.schedule(config.schedule.timezone);
     let alerts = AlertService::new(
+        gym.id,
         &config.notifications,
         &config.network,
         schedule.clone(),
@@ -159,7 +160,7 @@ async fn fetch_loop(
     let mut interval = new_interval(interval_secs);
     let mut iteration_count: u64 = 0;
     let mut schema_reported = false;
-    let mut nightly = NightlyRepair::default();
+    let mut nightly = NightlyRepair::new(worker.api_client.gym());
 
     loop {
         tokio::select! {

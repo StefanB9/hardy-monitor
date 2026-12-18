@@ -84,13 +84,14 @@ impl HardyMonitorApp {
             .window(now, tz, self.data.first_reading);
         let id = self.forecasts.requests.issue();
         let db = self.db.clone();
+        let gym = self.gym;
         self.load(
             async move {
                 let (history, model_errors, nights, outcomes) = tokio::join!(
-                    db.scored_forecast_history(window.load_from(), now, tz),
-                    db.model_forecast_errors(window.since, now, tz),
-                    db.benchmark_history(window.since),
-                    db.logged_outcomes(SELECTED, window.since, now),
+                    db.scored_forecast_history(gym, window.load_from(), now, tz),
+                    db.model_forecast_errors(gym, window.since, now, tz),
+                    db.benchmark_history(gym, window.since),
+                    db.logged_outcomes(gym, SELECTED, window.since, now),
                 );
                 let data = PerformanceData {
                     window,

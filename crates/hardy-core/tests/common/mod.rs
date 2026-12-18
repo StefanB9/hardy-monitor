@@ -166,3 +166,7 @@ fn unique_db_name() -> Result<String> {
         .as_nanos();
     Ok(format!("hardy_test_{pid}_{nanos}"))
 }
+
+/// The gym single-gym tests store under.
+#[allow(dead_code)]
+pub const GYM: hardy_core::GymId = hardy_core::GymId::FUERSTENFELDBRUCK;

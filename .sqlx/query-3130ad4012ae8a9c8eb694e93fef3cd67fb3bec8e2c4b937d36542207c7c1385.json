@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM live_forecasts WHERE gym_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3130ad4012ae8a9c8eb694e93fef3cd67fb3bec8e2c4b937d36542207c7c1385"
+}

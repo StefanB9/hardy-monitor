@@ -6,7 +6,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 
 use super::Database;
-use crate::accuracy::ErrorSums;
+use crate::{accuracy::ErrorSums, gym::GymId};
 
 /// One model's logged forecast: element `i` is for 15 min × (i + 1) after
 /// the time it was made; `None` where the gym is closed (and in `low` /
@@ -100,9 +100,10 @@ impl Database {
     /// Logs the forecasts made at `made_at`; ones already logged for the
     /// same time and model are kept. Every array must have the same length.
     /// Returns how many were added.
-    #[tracing::instrument(skip(self, rows), fields(db.operation = "save_model_forecasts", count = rows.len()))]
+    #[tracing::instrument(skip(self, rows), fields(db.operation = "save_model_forecasts", %gym, count = rows.len()))]
     pub async fn save_model_forecasts(
         &self,
+        gym: GymId,
         made_at: DateTime<Utc>,
         rows: &[ModelForecast],
     ) -> Result<u64> {
@@ -132,20 +133,21 @@ impl Database {
         // arrays are sliced out of one flat array per column.
         let result = sqlx::query!(
             r#"
-            INSERT INTO model_forecast_log (made_at, model, forecast, low, high)
-            SELECT $1, m.model,
+            INSERT INTO model_forecast_log (gym_id, made_at, model, forecast, low, high)
+            SELECT $7, $1, m.model,
                    ($3::real[])[(m.i::int4 - 1) * $6 + 1 : m.i::int4 * $6],
                    ($4::real[])[(m.i::int4 - 1) * $6 + 1 : m.i::int4 * $6],
                    ($5::real[])[(m.i::int4 - 1) * $6 + 1 : m.i::int4 * $6]
             FROM UNNEST($2::text[]) WITH ORDINALITY AS m(model, i)
-            ON CONFLICT (made_at, model) DO NOTHING
+            ON CONFLICT (gym_id, made_at, model) DO NOTHING
             "#,
             made_at,
             &rows.iter().map(|r| r.model.clone()).collect::<Vec<_>>(),
             &forecast as &[Option<f32>],
             &low as &[Option<f32>],
             &high as &[Option<f32>],
-            width
+            width,
+            gym.get()
         )
         .execute(&self.pool)
         .await
@@ -159,6 +161,7 @@ impl Database {
     #[tracing::instrument(skip(self), fields(db.operation = "model_forecast_errors"))]
     pub async fn model_forecast_errors(
         &self,
+        gym: GymId,
         since: DateTime<Utc>,
         until: DateTime<Utc>,
         tz: Tz,
@@ -174,24 +177,26 @@ impl Database {
                 FROM model_forecast_log l
                 CROSS JOIN LATERAL UNNEST(l.forecast, l.low, l.high)
                     WITH ORDINALITY AS s(value, low, high, step)
-                WHERE l.made_at >= $1::timestamptz - INTERVAL '1 day' AND l.made_at < $2
+                WHERE l.gym_id = $4
+                  AND l.made_at >= $1::timestamptz - INTERVAL '1 day' AND l.made_at < $2
                   AND s.value IS NOT NULL
             ),
             refs AS (
                 SELECT t.target, o.percentage AS actual,
                        (SELECT AVG(p.percentage) FROM occupancy_logs p
-                        WHERE p.source IN ('measured', 'smoothed')
+                        WHERE p.gym_id = $4 AND p.source IN ('measured', 'smoothed')
                           AND p.timestamp IN (
                               SELECT ((t.target AT TIME ZONE $3) - w * INTERVAL '7 days')
                                      AT TIME ZONE $3
                               FROM generate_series(1, 4) AS w)) AS baseline,
                        (SELECT p.percentage FROM occupancy_logs p
-                        WHERE p.source IN ('measured', 'smoothed')
+                        WHERE p.gym_id = $4 AND p.source IN ('measured', 'smoothed')
                           AND p.timestamp = ((t.target AT TIME ZONE $3) - INTERVAL '7 days')
                                             AT TIME ZONE $3) AS last_week
                 FROM (SELECT DISTINCT target FROM f WHERE target >= $1 AND target < $2) t
                 JOIN occupancy_logs o
-                  ON o.timestamp = t.target AND o.source IN ('measured', 'smoothed')
+                  ON o.gym_id = $4 AND o.timestamp = t.target
+                 AND o.source IN ('measured', 'smoothed')
             ),
             scored AS (
                 SELECT f.model, f.step, (f.target AT TIME ZONE $3)::date AS day,
@@ -228,7 +233,8 @@ impl Database {
             "#,
             since,
             until,
-            tz.name()
+            tz.name(),
+            gym.get()
         )
         .fetch_all(&self.pool)
         .await
@@ -255,6 +261,7 @@ impl Database {
     #[tracing::instrument(skip(self), fields(db.operation = "logged_outcomes"))]
     pub async fn logged_outcomes(
         &self,
+        gym: GymId,
         model: &str,
         since: DateTime<Utc>,
         until: DateTime<Utc>,
@@ -267,17 +274,19 @@ impl Database {
                        SELECT o.percentage
                        FROM generate_series(1, cardinality(l.forecast)) AS g(i)
                        LEFT JOIN occupancy_logs o
-                         ON o.timestamp = l.made_at + g.i * INTERVAL '15 minutes'
+                         ON o.gym_id = l.gym_id
+                        AND o.timestamp = l.made_at + g.i * INTERVAL '15 minutes'
                         AND o.source IN ('measured', 'smoothed')
                        ORDER BY g.i
                    ) AS "actual!: Vec<Option<f64>>"
             FROM model_forecast_log l
-            WHERE l.model = $1 AND l.made_at >= $2 AND l.made_at < $3
+            WHERE l.gym_id = $4 AND l.model = $1 AND l.made_at >= $2 AND l.made_at < $3
             ORDER BY l.made_at
             "#,
             model,
             since,
-            until
+            until,
+            gym.get()
         )
         .fetch_all(&self.pool)
         .await

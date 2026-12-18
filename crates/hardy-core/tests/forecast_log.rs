@@ -40,25 +40,30 @@ async fn test_forecast_accuracy_scores_against_readings() -> Result<()> {
     let db = &tdb.db;
 
     // Readings at 10:00 and 11:00 UTC; 12:00 only interpolated.
-    db.insert_record(utc(10, 0)?, 30.0).await?;
-    db.insert_record(utc(11, 0)?, 40.0).await?;
-    db.insert_with_source(utc(12, 0)?, 50.0, DataSource::Interpolated)
+    db.insert_record(common::GYM, utc(10, 0)?, 30.0).await?;
+    db.insert_record(common::GYM, utc(11, 0)?, 40.0).await?;
+    db.insert_with_source(common::GYM, utc(12, 0)?, 50.0, DataSource::Interpolated)
         .await?;
 
     let made = utc(9, 0)?;
     let added = db
-        .save_forecasts(&[
-            entry(made, 1, 34.0, 20.0, true),        // target 10:00: |4|, |10|
-            entry(made, 2, 40.0, 50.0, false),       // target 11:00: |0|, |10|
-            entry(made, 3, 0.0, 0.0, true),          // target 12:00: no reading
-            entry(utc(10, 0)?, 1, 46.0, 40.0, true), // target 11:00: |6|, |0|
-        ])
+        .save_forecasts(
+            common::GYM,
+            &[
+                entry(made, 1, 34.0, 20.0, true),        // target 10:00: |4|, |10|
+                entry(made, 2, 40.0, 50.0, false),       // target 11:00: |0|, |10|
+                entry(made, 3, 0.0, 0.0, true),          // target 12:00: no reading
+                entry(utc(10, 0)?, 1, 46.0, 40.0, true), // target 11:00: |6|, |0|
+            ],
+        )
         .await?;
     let again = db
-        .save_forecasts(&[entry(made, 1, 99.0, 99.0, true)])
+        .save_forecasts(common::GYM, &[entry(made, 1, 99.0, 99.0, true)])
         .await?;
 
-    let rows = db.forecast_accuracy(utc(0, 0)?, utc(23, 0)?, tz).await?;
+    let rows = db
+        .forecast_accuracy(common::GYM, utc(0, 0)?, utc(23, 0)?, tz)
+        .await?;
     tdb.cleanup().await;
 
     assert_eq!(added, 4);
@@ -93,13 +98,16 @@ async fn test_forecast_accuracy_groups_by_gym_local_day() -> Result<()> {
     let tz = chrono_tz::Europe::Berlin;
     // 22:30 UTC on the 17th is 00:30 on the 18th in Berlin.
     let late = utc(22, 30)?;
-    tdb.db.insert_record(late, 10.0).await?;
+    tdb.db.insert_record(common::GYM, late, 10.0).await?;
     tdb.db
-        .save_forecasts(&[entry(late - TimeDelta::hours(1), 1, 12.0, 15.0, true)])
+        .save_forecasts(
+            common::GYM,
+            &[entry(late - TimeDelta::hours(1), 1, 12.0, 15.0, true)],
+        )
         .await?;
     let rows = tdb
         .db
-        .forecast_accuracy(utc(0, 0)?, utc(23, 59)?, tz)
+        .forecast_accuracy(common::GYM, utc(0, 0)?, utc(23, 59)?, tz)
         .await?;
     tdb.cleanup().await;
 

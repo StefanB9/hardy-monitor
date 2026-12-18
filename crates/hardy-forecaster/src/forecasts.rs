@@ -43,11 +43,11 @@ pub(crate) async fn publish(
         return Ok(0);
     }
     let logged = database
-        .save_forecasts(&live.log_entries(log_hours))
+        .save_forecasts(service.gym(), &live.log_entries(log_hours))
         .await?;
     let steps = usize::try_from(log_hours).context("log hours out of range")? * STEPS_PER_HOUR;
     database
-        .save_model_forecasts(live.origin, &live.model_log(steps))
+        .save_model_forecasts(service.gym(), live.origin, &live.model_log(steps))
         .await?;
     Ok(logged)
 }

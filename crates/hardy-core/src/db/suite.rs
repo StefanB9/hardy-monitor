@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 
 use super::Database;
+use crate::gym::GymId;
 
 /// Whether a model has a usable fit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,9 +66,10 @@ pub struct ModelRecord {
 impl Database {
     /// Stores the models' new states (replacing earlier ones) in one
     /// transaction.
-    #[tracing::instrument(skip_all, fields(db.operation = "save_model_states", count = updates.len()))]
+    #[tracing::instrument(skip_all, fields(db.operation = "save_model_states", %gym, count = updates.len()))]
     pub async fn save_model_states(
         &self,
+        gym: GymId,
         updates: &[ModelUpdate<'_>],
         now: DateTime<Utc>,
     ) -> Result<()> {
@@ -87,10 +89,10 @@ impl Database {
             sqlx::query!(
                 r#"
                 INSERT INTO forecast_models
-                    (model, status, message, fitted_at, data_from, data_until,
+                    (gym_id, model, status, message, fitted_at, data_from, data_until,
                      artifact_version, artifact, updated_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-                ON CONFLICT (model) DO UPDATE SET
+                VALUES ($10, $1, $2, $3, $4, $5, $6, $7, $8, $9)
+                ON CONFLICT (gym_id, model) DO UPDATE SET
                     status = EXCLUDED.status,
                     message = EXCLUDED.message,
                     fitted_at = EXCLUDED.fitted_at,
@@ -108,7 +110,8 @@ impl Database {
                 update.data_until,
                 version,
                 bytes,
-                now
+                now,
+                gym.get()
             )
             .execute(&mut *tx)
             .await
@@ -120,13 +123,15 @@ impl Database {
 
     /// Every stored model state, by model key.
     #[tracing::instrument(skip(self), fields(db.operation = "model_records"))]
-    pub async fn model_records(&self) -> Result<Vec<ModelRecord>> {
+    pub async fn model_records(&self, gym: GymId) -> Result<Vec<ModelRecord>> {
         let rows = sqlx::query!(
             r#"
             SELECT model, status, message, fitted_at, data_from, data_until, updated_at
             FROM forecast_models
+            WHERE gym_id = $1
             ORDER BY model
-            "#
+            "#,
+            gym.get()
         )
         .fetch_all(&self.pool)
         .await
@@ -149,16 +154,21 @@ impl Database {
 
     /// Fitted states stored in format `version`, as (model key, bytes).
     #[tracing::instrument(skip(self), fields(db.operation = "model_artifacts"))]
-    pub async fn model_artifacts(&self, version: u32) -> Result<Vec<(String, Vec<u8>)>> {
+    pub async fn model_artifacts(
+        &self,
+        gym: GymId,
+        version: u32,
+    ) -> Result<Vec<(String, Vec<u8>)>> {
         let version = i32::try_from(version).context("artifact version out of range")?;
         let rows = sqlx::query!(
             r#"
             SELECT model, artifact AS "artifact!"
             FROM forecast_models
-            WHERE artifact IS NOT NULL AND artifact_version = $1
+            WHERE gym_id = $2 AND artifact IS NOT NULL AND artifact_version = $1
             ORDER BY model
             "#,
-            version
+            version,
+            gym.get()
         )
         .fetch_all(&self.pool)
         .await

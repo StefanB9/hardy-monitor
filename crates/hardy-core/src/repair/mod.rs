@@ -23,6 +23,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     db::{DataSource, Database, OccupancyLog},
+    gym::GymId,
     schedule::GymSchedule,
 };
 
@@ -57,13 +58,15 @@ struct DayRepairResult {
 /// Repairs stored readings day by day (see the module docs for the steps).
 pub struct DataRepairer {
     db: Arc<Database>,
+    gym: GymId,
     schedule: GymSchedule,
 }
 
 impl DataRepairer {
-    /// Repairer writing through `db`, using `schedule` for opening hours.
-    pub fn new(db: Arc<Database>, schedule: GymSchedule) -> Self {
-        Self { db, schedule }
+    /// Repairer of `gym`'s readings, writing through `db` and using
+    /// `schedule` (the gym's) for opening hours.
+    pub fn new(db: Arc<Database>, gym: GymId, schedule: GymSchedule) -> Self {
+        Self { db, gym, schedule }
     }
 
     /// Repairs every gym-local day from `start` to `end` (inclusive), a
@@ -190,7 +193,7 @@ impl DataRepairer {
     /// that falls on the next day (a midnight closing).
     async fn span_records(&self, day: &DaySpan) -> Result<Vec<OccupancyLog>> {
         self.db
-            .get_history_range(day.fetch_from, day.fetch_until)
+            .get_history_range(self.gym, day.fetch_from, day.fetch_until)
             .await
             .with_context(|| format!("failed to load readings of {}", day.date))
     }

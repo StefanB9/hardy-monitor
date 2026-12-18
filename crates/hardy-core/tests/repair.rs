@@ -28,12 +28,12 @@ async fn test_repair_labels_provenance_and_is_idempotent() -> Result<()> {
 
     // Measured at 10:00 and 10:04 local with a 3-minute gap between, plus a
     // reading after closing time (23:30 local).
-    db.insert_record(utc(8, 0)?, 40.0).await?;
-    db.insert_record(utc(8, 4)?, 60.0).await?;
-    db.insert_record(utc(21, 30)?, 10.0).await?;
+    db.insert_record(common::GYM, utc(8, 0)?, 40.0).await?;
+    db.insert_record(common::GYM, utc(8, 4)?, 60.0).await?;
+    db.insert_record(common::GYM, utc(21, 30)?, 10.0).await?;
 
     let date = NaiveDate::from_ymd_opt(2024, 6, 17).context("date")?;
-    let repairer = DataRepairer::new(db.clone(), GymSchedule::default());
+    let repairer = DataRepairer::new(db.clone(), common::GYM, GymSchedule::default());
     let summary = repairer
         .repair_date_range(date, date, Utc::now(), None)
         .await
@@ -42,7 +42,9 @@ async fn test_repair_labels_provenance_and_is_idempotent() -> Result<()> {
     assert_eq!(summary.boundary_entries_added, 2);
     assert_eq!(summary.records_deleted, 1);
 
-    let rows = db.get_history_range(utc(0, 0)?, utc(23, 59)?).await?;
+    let rows = db
+        .get_history_range(common::GYM, utc(0, 0)?, utc(23, 59)?)
+        .await?;
     let by_time = |t: DateTime<Utc>| {
         rows.iter()
             .find(|r| r.timestamp == t)
@@ -75,7 +77,9 @@ async fn test_repair_labels_provenance_and_is_idempotent() -> Result<()> {
         .await
         .context("second repair should succeed")?;
     assert_eq!(again.gaps_filled + again.boundary_entries_added, 0);
-    let rows_after = db.get_history_range(utc(0, 0)?, utc(23, 59)?).await?;
+    let rows_after = db
+        .get_history_range(common::GYM, utc(0, 0)?, utc(23, 59)?)
+        .await?;
     assert_eq!(rows_after.len(), rows_before, "repair is idempotent");
 
     drop(repairer);
@@ -90,20 +94,35 @@ async fn test_nightly_repair_runs_once_per_closed_day() -> Result<()> {
     let schedule = GymSchedule::default();
     let monday = NaiveDate::from_ymd_opt(2024, 6, 17).context("date")?;
     // A 3-minute gap on Monday; 23:20 local is after closing + 15 min.
-    tdb.db.insert_record(utc(8, 0)?, 40.0).await?;
-    tdb.db.insert_record(utc(8, 4)?, 60.0).await?;
+    tdb.db.insert_record(common::GYM, utc(8, 0)?, 40.0).await?;
+    tdb.db.insert_record(common::GYM, utc(8, 4)?, 60.0).await?;
     let after_close = utc(21, 20)?;
 
     let first = tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        hardy_core::repair::run_nightly_repair(&tdb.db, &schedule, after_close, BUDGET),
+        hardy_core::repair::run_nightly_repair(
+            &tdb.db,
+            common::GYM,
+            &schedule,
+            after_close,
+            BUDGET,
+        ),
     )
     .await
     .context("repair timed out")??;
-    let again =
-        hardy_core::repair::run_nightly_repair(&tdb.db, &schedule, after_close, BUDGET).await?;
-    let state = tdb.db.get_repair_state().await?;
-    let rows = tdb.db.get_history_range(utc(8, 0)?, utc(8, 4)?).await?;
+    let again = hardy_core::repair::run_nightly_repair(
+        &tdb.db,
+        common::GYM,
+        &schedule,
+        after_close,
+        BUDGET,
+    )
+    .await?;
+    let state = tdb.db.get_repair_state(common::GYM).await?;
+    let rows = tdb
+        .db
+        .get_history_range(common::GYM, utc(8, 0)?, utc(8, 4)?)
+        .await?;
     tdb.cleanup().await;
 
     let (days, summary) = first.context("Monday was due")?;
@@ -123,13 +142,13 @@ async fn test_nightly_repair_reads_its_state_only_when_a_repair_is_due() -> Resu
     let monday = NaiveDate::from_ymd_opt(2024, 6, 17).context("date")?;
     let tuesday = monday.succ_opt().context("date")?;
     let after_close = utc(21, 20)?;
-    let mut nightly = NightlyRepair::default();
+    let mut nightly = NightlyRepair::new(common::GYM);
     let first = nightly.run(&tdb.db, &schedule, after_close, BUDGET).await?;
 
     // Forgetting Monday behind the daemon's back: a remembered state that
     // says nothing is due must not look again.
     let pool = sqlx::PgPool::connect(&tdb.url).await?;
-    sqlx::query("UPDATE repair_state SET repaired_through = NULL WHERE id = 1")
+    sqlx::query("UPDATE repair_state SET repaired_through = NULL WHERE gym_id = 3")
         .execute(&pool)
         .await?;
     pool.close().await;
@@ -141,7 +160,7 @@ async fn test_nightly_repair_reads_its_state_only_when_a_repair_is_due() -> Resu
             BUDGET,
         )
         .await?;
-    let fresh = NightlyRepair::default()
+    let fresh = NightlyRepair::new(common::GYM)
         .run(
             &tdb.db,
             &schedule,
@@ -165,19 +184,21 @@ async fn test_nightly_repair_reads_its_state_only_when_a_repair_is_due() -> Resu
 #[tokio::test]
 async fn test_repair_state_records_progress_and_failures() -> Result<()> {
     let tdb = common::TestDatabase::new().await?;
-    let initial = tdb.db.get_repair_state().await?;
+    let initial = tdb.db.get_repair_state(common::GYM).await?;
 
     let at = Utc
         .with_ymd_and_hms(2024, 6, 18, 21, 30, 0)
         .single()
         .context("time")?;
     let day = NaiveDate::from_ymd_opt(2024, 6, 18).context("date")?;
-    tdb.db.record_repair_failure(at, "boom").await?;
-    let failed = tdb.db.get_repair_state().await?;
     tdb.db
-        .record_repair_success(day, at + Duration::minutes(30))
+        .record_repair_failure(common::GYM, at, "boom")
         .await?;
-    let done = tdb.db.get_repair_state().await?;
+    let failed = tdb.db.get_repair_state(common::GYM).await?;
+    tdb.db
+        .record_repair_success(common::GYM, day, at + Duration::minutes(30))
+        .await?;
+    let done = tdb.db.get_repair_state(common::GYM).await?;
     tdb.cleanup().await;
 
     assert_eq!(initial, hardy_core::db::RepairState::default());
@@ -194,20 +215,22 @@ async fn test_repair_state_records_progress_and_failures() -> Result<()> {
 async fn test_nightly_repair_out_of_budget_counts_as_failure() -> Result<()> {
     let tdb = common::TestDatabase::new().await?;
     let schedule = GymSchedule::default();
-    tdb.db.insert_record(utc(8, 0)?, 40.0).await?;
-    tdb.db.insert_record(utc(8, 4)?, 60.0).await?;
+    tdb.db.insert_record(common::GYM, utc(8, 0)?, 40.0).await?;
+    tdb.db.insert_record(common::GYM, utc(8, 4)?, 60.0).await?;
     let after_close = utc(21, 20)?;
 
     let out_of_time = hardy_core::repair::run_nightly_repair(
         &tdb.db,
+        common::GYM,
         &schedule,
         after_close,
         std::time::Duration::ZERO,
     )
     .await;
-    let state = tdb.db.get_repair_state().await?;
+    let state = tdb.db.get_repair_state(common::GYM).await?;
     let retried = hardy_core::repair::run_nightly_repair(
         &tdb.db,
+        common::GYM,
         &schedule,
         after_close + Duration::minutes(10),
         BUDGET,
@@ -227,13 +250,20 @@ async fn test_nightly_repair_out_of_budget_counts_as_failure() -> Result<()> {
 #[tokio::test]
 async fn test_repair_leaves_a_day_without_readings_empty() -> Result<()> {
     let tdb = common::TestDatabase::new().await?;
-    let repairer = DataRepairer::new(Arc::new(tdb.db.clone()), GymSchedule::default());
+    let repairer = DataRepairer::new(
+        Arc::new(tdb.db.clone()),
+        common::GYM,
+        GymSchedule::default(),
+    );
     let day = NaiveDate::from_ymd_opt(2024, 6, 17).context("date")?;
 
     let summary = repairer
         .repair_date_range(day, day, Utc::now(), None)
         .await?;
-    let rows = tdb.db.get_history_range(utc(0, 0)?, utc(23, 59)?).await?;
+    let rows = tdb
+        .db
+        .get_history_range(common::GYM, utc(0, 0)?, utc(23, 59)?)
+        .await?;
     tdb.cleanup().await;
 
     assert_eq!(summary.boundary_entries_added, 0);
@@ -246,18 +276,25 @@ async fn test_repair_removes_anchors_left_on_a_day_without_readings() -> Result<
     let tdb = common::TestDatabase::new().await?;
     // What an earlier repair left on a day the daemon never collected.
     tdb.db
-        .insert_with_source(utc(4, 0)?, 0.0, DataSource::Boundary)
+        .insert_with_source(common::GYM, utc(4, 0)?, 0.0, DataSource::Boundary)
         .await?;
     tdb.db
-        .insert_with_source(utc(21, 0)?, 0.0, DataSource::Boundary)
+        .insert_with_source(common::GYM, utc(21, 0)?, 0.0, DataSource::Boundary)
         .await?;
-    let repairer = DataRepairer::new(Arc::new(tdb.db.clone()), GymSchedule::default());
+    let repairer = DataRepairer::new(
+        Arc::new(tdb.db.clone()),
+        common::GYM,
+        GymSchedule::default(),
+    );
     let day = NaiveDate::from_ymd_opt(2024, 6, 17).context("date")?;
 
     let summary = repairer
         .repair_date_range(day, day, Utc::now(), None)
         .await?;
-    let rows = tdb.db.get_history_range(utc(0, 0)?, utc(23, 59)?).await?;
+    let rows = tdb
+        .db
+        .get_history_range(common::GYM, utc(0, 0)?, utc(23, 59)?)
+        .await?;
     tdb.cleanup().await;
 
     assert_eq!(summary.records_deleted, 2);
@@ -268,16 +305,23 @@ async fn test_repair_removes_anchors_left_on_a_day_without_readings() -> Result<
 #[tokio::test]
 async fn test_repair_leaves_a_day_alone_until_it_has_closed() -> Result<()> {
     let tdb = common::TestDatabase::new().await?;
-    tdb.db.insert_record(utc(8, 0)?, 40.0).await?;
-    tdb.db.insert_record(utc(8, 4)?, 60.0).await?;
-    let repairer = DataRepairer::new(Arc::new(tdb.db.clone()), GymSchedule::default());
+    tdb.db.insert_record(common::GYM, utc(8, 0)?, 40.0).await?;
+    tdb.db.insert_record(common::GYM, utc(8, 4)?, 60.0).await?;
+    let repairer = DataRepairer::new(
+        Arc::new(tdb.db.clone()),
+        common::GYM,
+        GymSchedule::default(),
+    );
     let day = NaiveDate::from_ymd_opt(2024, 6, 17).context("date")?;
 
     // Noon local: the gym is still open, so no closing anchor yet.
     let open = repairer
         .repair_date_range(day, day, utc(10, 0)?, None)
         .await?;
-    let during = tdb.db.get_history_range(utc(0, 0)?, utc(23, 59)?).await?;
+    let during = tdb
+        .db
+        .get_history_range(common::GYM, utc(0, 0)?, utc(23, 59)?)
+        .await?;
     // After closing the day is repaired as usual.
     let closed = repairer
         .repair_date_range(day, day, utc(21, 30)?, None)
@@ -308,11 +352,13 @@ async fn test_repair_anchors_a_midnight_closing_on_the_next_day() -> Result<()> 
     // Germering: 06:00–24:00. Monday 23:58 local, and Tuesday 00:00 local
     // (the closing minute) measured above zero.
     let schedule = schedule(("06:00", "24:00"), ("06:00", "24:00"))?;
-    tdb.db.insert_record(utc(10, 0)?, 40.0).await?;
-    tdb.db.insert_record(utc(21, 58)?, 12.0).await?;
-    tdb.db.insert_record(utc(22, 0)?, 9.0).await?;
-    tdb.db.insert_record(utc(22, 1)?, 9.0).await?;
-    let repairer = DataRepairer::new(Arc::new(tdb.db.clone()), schedule);
+    tdb.db.insert_record(common::GYM, utc(10, 0)?, 40.0).await?;
+    tdb.db
+        .insert_record(common::GYM, utc(21, 58)?, 12.0)
+        .await?;
+    tdb.db.insert_record(common::GYM, utc(22, 0)?, 9.0).await?;
+    tdb.db.insert_record(common::GYM, utc(22, 1)?, 9.0).await?;
+    let repairer = DataRepairer::new(Arc::new(tdb.db.clone()), common::GYM, schedule);
     let monday = NaiveDate::from_ymd_opt(2024, 6, 17).context("date")?;
     let tuesday = monday.succ_opt().context("tuesday")?;
 
@@ -321,7 +367,7 @@ async fn test_repair_anchors_a_midnight_closing_on_the_next_day() -> Result<()> 
         .await?;
     let rows = tdb
         .db
-        .get_history_range(utc(0, 0)?, utc(23, 59)? + Duration::days(1))
+        .get_history_range(common::GYM, utc(0, 0)?, utc(23, 59)? + Duration::days(1))
         .await?;
     tdb.cleanup().await;
 
@@ -340,10 +386,12 @@ async fn test_repair_adds_no_boundaries_to_an_always_open_gym() -> Result<()> {
     let tdb = common::TestDatabase::new().await?;
     // The Gym: 00:00–24:00. Readings around Monday's local midnights.
     let schedule = schedule(("00:00", "24:00"), ("00:00", "24:00"))?;
-    tdb.db.insert_record(utc(1, 0)?, 7.0).await?;
-    tdb.db.insert_record(utc(21, 59)?, 15.0).await?;
-    tdb.db.insert_record(utc(22, 0)?, 14.0).await?;
-    let repairer = DataRepairer::new(Arc::new(tdb.db.clone()), schedule);
+    tdb.db.insert_record(common::GYM, utc(1, 0)?, 7.0).await?;
+    tdb.db
+        .insert_record(common::GYM, utc(21, 59)?, 15.0)
+        .await?;
+    tdb.db.insert_record(common::GYM, utc(22, 0)?, 14.0).await?;
+    let repairer = DataRepairer::new(Arc::new(tdb.db.clone()), common::GYM, schedule);
     let monday = NaiveDate::from_ymd_opt(2024, 6, 17).context("date")?;
 
     let summary = repairer
@@ -351,7 +399,7 @@ async fn test_repair_adds_no_boundaries_to_an_always_open_gym() -> Result<()> {
         .await?;
     let rows = tdb
         .db
-        .get_history_range(utc(0, 0)? - Duration::days(1), utc(23, 59)?)
+        .get_history_range(common::GYM, utc(0, 0)? - Duration::days(1), utc(23, 59)?)
         .await?;
     tdb.cleanup().await;
 

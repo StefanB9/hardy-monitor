@@ -132,7 +132,7 @@ impl DataRepairer {
 
         if !inserts.is_empty() {
             self.db
-                .batch_insert(&inserts, DataSource::Interpolated)
+                .batch_insert(self.gym, &inserts, DataSource::Interpolated)
                 .await?;
         }
 
@@ -149,7 +149,7 @@ impl DataRepairer {
             return Ok(false);
         }
         self.db
-            .insert_with_source(at, 0.0, DataSource::Boundary)
+            .insert_with_source(self.gym, at, 0.0, DataSource::Boundary)
             .await?;
         Ok(true)
     }

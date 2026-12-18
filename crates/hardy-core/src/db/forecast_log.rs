@@ -5,6 +5,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 
 use super::Database;
+use crate::gym::GymId;
 
 /// One stored forecast.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,8 +41,8 @@ pub struct HorizonAccuracy {
 impl Database {
     /// Stores forecasts; ones already stored for the same time and horizon
     /// are kept. Returns how many were added.
-    #[tracing::instrument(skip_all, fields(db.operation = "save_forecasts", count = entries.len()))]
-    pub async fn save_forecasts(&self, entries: &[ForecastLogEntry]) -> Result<u64> {
+    #[tracing::instrument(skip_all, fields(db.operation = "save_forecasts", %gym, count = entries.len()))]
+    pub async fn save_forecasts(&self, gym: GymId, entries: &[ForecastLogEntry]) -> Result<u64> {
         let n = entries.len();
         let (mut made, mut target, mut horizon) = (
             Vec::with_capacity(n),
@@ -68,12 +69,12 @@ impl Database {
         let result = sqlx::query!(
             r#"
             INSERT INTO forecast_log
-                (made_at, target, horizon_hours, model, predicted, low, high, baseline)
-            SELECT * FROM UNNEST(
+                (gym_id, made_at, target, horizon_hours, model, predicted, low, high, baseline)
+            SELECT $9, * FROM UNNEST(
                 $1::timestamptz[], $2::timestamptz[], $3::int2[], $4::text[],
                 $5::float8[], $6::float8[], $7::float8[], $8::float8[]
             )
-            ON CONFLICT (made_at, horizon_hours) DO NOTHING
+            ON CONFLICT (gym_id, made_at, horizon_hours) DO NOTHING
             "#,
             &made,
             &target,
@@ -82,7 +83,8 @@ impl Database {
             &predicted,
             &low,
             &high,
-            &baseline
+            &baseline,
+            gym.get()
         )
         .execute(&self.pool)
         .await
@@ -95,6 +97,7 @@ impl Database {
     #[tracing::instrument(skip(self), fields(db.operation = "forecast_accuracy"))]
     pub async fn forecast_accuracy(
         &self,
+        gym: GymId,
         since: DateTime<Utc>,
         until: DateTime<Utc>,
         tz: Tz,
@@ -110,14 +113,16 @@ impl Database {
                 AVG(ABS(f.baseline - o.percentage)) AS "baseline_mae!"
             FROM forecast_log f
             JOIN occupancy_logs o
-              ON o.timestamp = f.target AND o.source IN ('measured', 'smoothed')
-            WHERE f.target >= $1 AND f.target < $2
+              ON o.gym_id = f.gym_id AND o.timestamp = f.target
+             AND o.source IN ('measured', 'smoothed')
+            WHERE f.gym_id = $4 AND f.target >= $1 AND f.target < $2
             GROUP BY 1, 2
             ORDER BY 1, 2
             "#,
             since,
             until,
-            tz.name()
+            tz.name(),
+            gym.get()
         )
         .fetch_all(&self.pool)
         .await

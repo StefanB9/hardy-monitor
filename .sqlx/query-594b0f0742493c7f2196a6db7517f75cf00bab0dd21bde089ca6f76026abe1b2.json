@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO occupancy_logs (gym_id, timestamp, percentage, source)\n            SELECT $4, t, p, $3\n            FROM UNNEST($1::timestamptz[], $2::float8[]) AS u(t, p)\n            ON CONFLICT (gym_id, timestamp) DO NOTHING\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TimestamptzArray",
+        "Float8Array",
+        "Text",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "594b0f0742493c7f2196a6db7517f75cf00bab0dd21bde089ca6f76026abe1b2"
+}

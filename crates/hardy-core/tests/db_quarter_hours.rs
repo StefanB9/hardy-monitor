@@ -26,12 +26,20 @@ async fn test_quarter_hour_averages_average_the_days() -> Result<()> {
         (utc(2024, 6, 10, 8, 29)?, 30.0),
         (utc(2024, 6, 17, 8, 20)?, 35.0),
     ] {
-        tdb.db.insert_record(t, pct).await.context("insert")?;
+        tdb.db
+            .insert_record(common::GYM, t, pct)
+            .await
+            .context("insert")?;
     }
 
     let averages = tdb
         .db
-        .get_quarter_hour_averages(utc(2024, 6, 1, 0, 0)?, utc(2024, 7, 1, 0, 0)?, Berlin)
+        .get_quarter_hour_averages(
+            common::GYM,
+            utc(2024, 6, 1, 0, 0)?,
+            utc(2024, 7, 1, 0, 0)?,
+            Berlin,
+        )
         .await
         .context("query")?;
 
@@ -51,13 +59,18 @@ async fn test_quarter_hour_averages_average_the_days() -> Result<()> {
 async fn test_quarter_hour_seen_on_one_day_has_no_spread() -> Result<()> {
     let tdb = common::TestDatabase::new().await?;
     tdb.db
-        .insert_record(utc(2024, 6, 15, 16, 0)?, 12.0)
+        .insert_record(common::GYM, utc(2024, 6, 15, 16, 0)?, 12.0)
         .await
         .context("insert")?;
 
     let averages = tdb
         .db
-        .get_quarter_hour_averages(utc(2024, 6, 1, 0, 0)?, utc(2024, 7, 1, 0, 0)?, Berlin)
+        .get_quarter_hour_averages(
+            common::GYM,
+            utc(2024, 6, 1, 0, 0)?,
+            utc(2024, 7, 1, 0, 0)?,
+            Berlin,
+        )
         .await
         .context("query")?;
 
@@ -75,21 +88,31 @@ async fn test_quarter_hour_seen_on_one_day_has_no_spread() -> Result<()> {
 async fn test_quarter_hour_averages_skip_boundary_rows_and_other_periods() -> Result<()> {
     let tdb = common::TestDatabase::new().await?;
     tdb.db
-        .insert_with_source(utc(2024, 6, 10, 4, 0)?, 0.0, DataSource::Boundary)
+        .insert_with_source(
+            common::GYM,
+            utc(2024, 6, 10, 4, 0)?,
+            0.0,
+            DataSource::Boundary,
+        )
         .await
         .context("insert boundary")?;
     tdb.db
-        .insert_record(utc(2024, 5, 31, 23, 59)?, 50.0)
+        .insert_record(common::GYM, utc(2024, 5, 31, 23, 59)?, 50.0)
         .await
         .context("insert before")?;
     tdb.db
-        .insert_record(utc(2024, 7, 1, 0, 0)?, 50.0)
+        .insert_record(common::GYM, utc(2024, 7, 1, 0, 0)?, 50.0)
         .await
         .context("insert at end")?;
 
     let averages = tdb
         .db
-        .get_quarter_hour_averages(utc(2024, 6, 1, 0, 0)?, utc(2024, 7, 1, 0, 0)?, Berlin)
+        .get_quarter_hour_averages(
+            common::GYM,
+            utc(2024, 6, 1, 0, 0)?,
+            utc(2024, 7, 1, 0, 0)?,
+            Berlin,
+        )
         .await
         .context("query")?;
 

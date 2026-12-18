@@ -17,6 +17,7 @@ mod benchmark_history;
 mod export;
 mod forecast_history;
 mod forecast_log;
+mod gyms;
 mod live_forecasts;
 mod ml;
 mod model_log;

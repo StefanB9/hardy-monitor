@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 
 use super::{BenchmarkScore, Database, benchmark::count};
+use crate::gym::GymId;
 
 /// One nightly benchmark run's scores and selection.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,10 +23,16 @@ pub struct BenchmarkNight {
 impl Database {
     /// The benchmark runs finished at or after `since`, oldest first.
     #[tracing::instrument(skip(self), fields(db.operation = "benchmark_history"))]
-    pub async fn benchmark_history(&self, since: DateTime<Utc>) -> Result<Vec<BenchmarkNight>> {
+    pub async fn benchmark_history(
+        &self,
+        gym: GymId,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<BenchmarkNight>> {
         let runs = sqlx::query!(
-            "SELECT id, finished_at FROM benchmark_runs WHERE finished_at >= $1 ORDER BY id",
-            since
+            "SELECT id, finished_at FROM benchmark_runs WHERE gym_id = $2 AND finished_at >= $1 \
+             ORDER BY id",
+            since,
+            gym.get()
         )
         .fetch_all(&self.pool)
         .await
@@ -50,10 +57,11 @@ impl Database {
             SELECT s.run_id, s.bucket, s.model
             FROM benchmark_selection s
             JOIN benchmark_runs r ON r.id = s.run_id
-            WHERE r.finished_at >= $1
+            WHERE r.gym_id = $2 AND r.finished_at >= $1
             ORDER BY s.run_id, s.bucket
             "#,
-            since
+            since,
+            gym.get()
         )
         .fetch_all(&self.pool)
         .await
@@ -70,10 +78,11 @@ impl Database {
                    s.errors, s.interval_low, s.interval_high
             FROM benchmark_scores s
             JOIN benchmark_runs r ON r.id = s.run_id
-            WHERE r.finished_at >= $1
+            WHERE r.gym_id = $2 AND r.finished_at >= $1
             ORDER BY s.run_id, s.model, s.bucket
             "#,
-            since
+            since,
+            gym.get()
         )
         .fetch_all(&self.pool)
         .await

@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 
 use super::Database;
-use crate::accuracy::Pair;
+use crate::{accuracy::Pair, gym::GymId};
 
 /// The default forecast of one past slot.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,8 +35,12 @@ pub struct ScoredForecast {
 impl Database {
     /// Stores past forecasts; slots already stored keep their forecast.
     /// Returns how many were added.
-    #[tracing::instrument(skip_all, fields(db.operation = "save_forecast_history", count = entries.len()))]
-    pub async fn save_forecast_history(&self, entries: &[ForecastHistoryEntry]) -> Result<u64> {
+    #[tracing::instrument(skip_all, fields(db.operation = "save_forecast_history", %gym, count = entries.len()))]
+    pub async fn save_forecast_history(
+        &self,
+        gym: GymId,
+        entries: &[ForecastHistoryEntry],
+    ) -> Result<u64> {
         let n = entries.len();
         let mut targets = Vec::with_capacity(n);
         let mut made = Vec::with_capacity(n);
@@ -54,19 +58,20 @@ impl Database {
         }
         let result = sqlx::query!(
             r#"
-            INSERT INTO forecast_history (target, made_at, model, value, low, high)
-            SELECT * FROM UNNEST(
+            INSERT INTO forecast_history (gym_id, target, made_at, model, value, low, high)
+            SELECT $7, * FROM UNNEST(
                 $1::timestamptz[], $2::timestamptz[], $3::text[], $4::float8[],
                 $5::float8[], $6::float8[]
             )
-            ON CONFLICT (target) DO NOTHING
+            ON CONFLICT (gym_id, target) DO NOTHING
             "#,
             &targets,
             &made,
             &models,
             &values,
             &lows as &[Option<f64>],
-            &highs as &[Option<f64>]
+            &highs as &[Option<f64>],
+            gym.get()
         )
         .execute(&self.pool)
         .await
@@ -78,6 +83,7 @@ impl Database {
     #[tracing::instrument(skip(self), fields(db.operation = "forecast_history"))]
     pub async fn forecast_history(
         &self,
+        gym: GymId,
         since: DateTime<Utc>,
         until: DateTime<Utc>,
     ) -> Result<Vec<ForecastHistoryEntry>> {
@@ -86,11 +92,12 @@ impl Database {
             r#"
             SELECT target, made_at, model, value, low, high
             FROM forecast_history
-            WHERE target >= $1 AND target < $2
+            WHERE gym_id = $3 AND target >= $1 AND target < $2
             ORDER BY target
             "#,
             since,
-            until
+            until,
+            gym.get()
         )
         .fetch_all(&self.pool)
         .await
@@ -99,11 +106,14 @@ impl Database {
 
     /// Whether any past forecast is stored (the backfill has run).
     #[tracing::instrument(skip(self), fields(db.operation = "has_forecast_history"))]
-    pub async fn has_forecast_history(&self) -> Result<bool> {
-        sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM forecast_history) AS "exists!""#)
-            .fetch_one(&self.pool)
-            .await
-            .context("failed to look up the forecast history")
+    pub async fn has_forecast_history(&self, gym: GymId) -> Result<bool> {
+        sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM forecast_history WHERE gym_id = $1) AS "exists!""#,
+            gym.get()
+        )
+        .fetch_one(&self.pool)
+        .await
+        .context("failed to look up the forecast history")
     }
 
     /// Past default forecasts for slots in `[since, until)` that have a
@@ -112,6 +122,7 @@ impl Database {
     #[tracing::instrument(skip(self), fields(db.operation = "scored_forecast_history"))]
     pub async fn scored_forecast_history(
         &self,
+        gym: GymId,
         since: DateTime<Utc>,
         until: DateTime<Utc>,
         tz: Tz,
@@ -121,24 +132,26 @@ impl Database {
             SELECT h.target, h.made_at, h.model, h.value, h.low, h.high,
                    o.percentage AS actual,
                    (SELECT AVG(p.percentage) FROM occupancy_logs p
-                    WHERE p.source IN ('measured', 'smoothed')
+                    WHERE p.gym_id = h.gym_id AND p.source IN ('measured', 'smoothed')
                       AND p.timestamp IN (
                           SELECT ((h.target AT TIME ZONE $3) - w * INTERVAL '7 days')
                                  AT TIME ZONE $3
                           FROM generate_series(1, 4) AS w)) AS baseline,
                    (SELECT p.percentage FROM occupancy_logs p
-                    WHERE p.source IN ('measured', 'smoothed')
+                    WHERE p.gym_id = h.gym_id AND p.source IN ('measured', 'smoothed')
                       AND p.timestamp = ((h.target AT TIME ZONE $3) - INTERVAL '7 days')
                                         AT TIME ZONE $3) AS last_week
             FROM forecast_history h
             JOIN occupancy_logs o
-              ON o.timestamp = h.target AND o.source IN ('measured', 'smoothed')
-            WHERE h.target >= $1 AND h.target < $2
+              ON o.gym_id = h.gym_id AND o.timestamp = h.target
+             AND o.source IN ('measured', 'smoothed')
+            WHERE h.gym_id = $4 AND h.target >= $1 AND h.target < $2
             ORDER BY h.target
             "#,
             since,
             until,
-            tz.name()
+            tz.name(),
+            gym.get()
         )
         .fetch_all(&self.pool)
         .await

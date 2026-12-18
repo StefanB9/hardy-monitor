@@ -5,38 +5,42 @@ use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 
 use super::{DataSource, Database, OccupancyLog, minute_slot};
+use crate::gym::GymId;
 
 impl Database {
-    /// Stores a measured reading in its minute slot. Returns `None` when the
-    /// slot is already filled; the existing row is kept.
+    /// Stores a measured reading of `gym` in its minute slot. Returns `None`
+    /// when the slot is already filled; the existing row is kept.
     pub async fn insert_record(
         &self,
+        gym: GymId,
         timestamp: DateTime<Utc>,
         percentage: f64,
     ) -> Result<Option<i64>> {
-        self.insert_with_source(timestamp, percentage, DataSource::Measured)
+        self.insert_with_source(gym, timestamp, percentage, DataSource::Measured)
             .await
     }
 
     /// Stores a value with the given provenance in its minute slot. Returns
     /// `None` when the slot is already filled; the existing row is kept.
-    #[tracing::instrument(skip_all, fields(db.operation = "insert", %timestamp, source = source.as_str()))]
+    #[tracing::instrument(skip_all, fields(db.operation = "insert", %gym, %timestamp, source = source.as_str()))]
     pub async fn insert_with_source(
         &self,
+        gym: GymId,
         timestamp: DateTime<Utc>,
         percentage: f64,
         source: DataSource,
     ) -> Result<Option<i64>> {
         let id = sqlx::query_scalar!(
             r#"
-            INSERT INTO occupancy_logs (timestamp, percentage, source)
-            VALUES ($1, $2, $3)
-            ON CONFLICT (timestamp) DO NOTHING
+            INSERT INTO occupancy_logs (gym_id, timestamp, percentage, source)
+            VALUES ($4, $1, $2, $3)
+            ON CONFLICT (gym_id, timestamp) DO NOTHING
             RETURNING id
             "#,
             minute_slot(timestamp),
             percentage,
-            source.as_str()
+            source.as_str(),
+            gym.get()
         )
         .fetch_optional(&self.pool)
         .await
@@ -47,8 +51,8 @@ impl Database {
 
     /// The newest reading. Repair's zero anchors are not readings: a closing
     /// anchor would otherwise pose as the newest value all day.
-    #[tracing::instrument(skip_all, fields(db.operation = "get_latest"))]
-    pub async fn get_latest_record(&self) -> Result<Option<OccupancyLog>> {
+    #[tracing::instrument(skip_all, fields(db.operation = "get_latest", %gym))]
+    pub async fn get_latest_record(&self, gym: GymId) -> Result<Option<OccupancyLog>> {
         let log = sqlx::query_as!(
             OccupancyLog,
             r#"
@@ -58,11 +62,12 @@ impl Database {
                 percentage as "percentage!",
                 source as "source!: DataSource"
             FROM occupancy_logs
-            WHERE source <> $1
+            WHERE gym_id = $2 AND source <> $1
             ORDER BY timestamp DESC
             LIMIT 1
             "#,
-            DataSource::Boundary.as_str()
+            DataSource::Boundary.as_str(),
+            gym.get()
         )
         .fetch_optional(&self.pool)
         .await
@@ -73,21 +78,23 @@ impl Database {
 
     /// Time of the oldest reading taken or derived from a reading; repair's
     /// zero anchors do not count. `None` while there is none.
-    #[tracing::instrument(skip_all, fields(db.operation = "first_reading_time"))]
-    pub async fn first_reading_time(&self) -> Result<Option<DateTime<Utc>>> {
+    #[tracing::instrument(skip_all, fields(db.operation = "first_reading_time", %gym))]
+    pub async fn first_reading_time(&self, gym: GymId) -> Result<Option<DateTime<Utc>>> {
         sqlx::query_scalar!(
-            "SELECT MIN(timestamp) FROM occupancy_logs WHERE source <> $1",
-            DataSource::Boundary.as_str()
+            "SELECT MIN(timestamp) FROM occupancy_logs WHERE gym_id = $2 AND source <> $1",
+            DataSource::Boundary.as_str(),
+            gym.get()
         )
         .fetch_one(&self.pool)
         .await
         .context("Failed to fetch the oldest reading")
     }
 
-    /// All rows with `start <= timestamp <= end`, oldest first.
-    #[tracing::instrument(skip_all, fields(db.operation = "get_history_range", %start, %end))]
+    /// All of `gym`'s rows with `start <= timestamp <= end`, oldest first.
+    #[tracing::instrument(skip_all, fields(db.operation = "get_history_range", %gym, %start, %end))]
     pub async fn get_history_range(
         &self,
+        gym: GymId,
         start: DateTime<Utc>,
         end: DateTime<Utc>,
     ) -> Result<Vec<OccupancyLog>> {
@@ -100,11 +107,12 @@ impl Database {
                 percentage as "percentage!",
                 source as "source!: DataSource"
             FROM occupancy_logs
-            WHERE timestamp >= $1 AND timestamp <= $2
+            WHERE gym_id = $3 AND timestamp >= $1 AND timestamp <= $2
             ORDER BY timestamp ASC
             "#,
             start,
-            end
+            end,
+            gym.get()
         )
         .fetch_all(&self.pool)
         .await
@@ -113,9 +121,15 @@ impl Database {
         Ok(logs)
     }
 
-    /// All records whose timestamp falls on `date` as observed in `tz`.
-    #[tracing::instrument(skip_all, fields(db.operation = "get_records_for_date", %date, %tz))]
-    pub async fn get_records_for_date(&self, date: NaiveDate, tz: Tz) -> Result<Vec<OccupancyLog>> {
+    /// All of `gym`'s records whose timestamp falls on `date` as observed in
+    /// `tz`.
+    #[tracing::instrument(skip_all, fields(db.operation = "get_records_for_date", %gym, %date, %tz))]
+    pub async fn get_records_for_date(
+        &self,
+        gym: GymId,
+        date: NaiveDate,
+        tz: Tz,
+    ) -> Result<Vec<OccupancyLog>> {
         let start_of_day = crate::analytics::midnight_local_as_utc(date, tz);
         let next_day = date
             .succ_opt()
@@ -126,15 +140,16 @@ impl Database {
         let end_of_day = crate::analytics::midnight_local_as_utc(next_day, tz)
             - chrono::Duration::microseconds(1);
 
-        self.get_history_range(start_of_day, end_of_day).await
+        self.get_history_range(gym, start_of_day, end_of_day).await
     }
 
-    /// Stores many values with one provenance in a single statement, skipping
-    /// minute slots that are already filled. Returns the number of rows
-    /// inserted.
-    #[tracing::instrument(skip_all, fields(db.operation = "batch_insert", count = records.len(), source = source.as_str()))]
+    /// Stores many values of `gym` with one provenance in a single statement,
+    /// skipping minute slots that are already filled. Returns the number of
+    /// rows inserted.
+    #[tracing::instrument(skip_all, fields(db.operation = "batch_insert", %gym, count = records.len(), source = source.as_str()))]
     pub async fn batch_insert(
         &self,
+        gym: GymId,
         records: &[(DateTime<Utc>, f64)],
         source: DataSource,
     ) -> Result<u64> {
@@ -147,14 +162,15 @@ impl Database {
 
         let result = sqlx::query!(
             r#"
-            INSERT INTO occupancy_logs (timestamp, percentage, source)
-            SELECT t, p, $3
+            INSERT INTO occupancy_logs (gym_id, timestamp, percentage, source)
+            SELECT $4, t, p, $3
             FROM UNNEST($1::timestamptz[], $2::float8[]) AS u(t, p)
-            ON CONFLICT (timestamp) DO NOTHING
+            ON CONFLICT (gym_id, timestamp) DO NOTHING
             "#,
             &timestamps,
             &percentages,
-            source.as_str()
+            source.as_str(),
+            gym.get()
         )
         .execute(&self.pool)
         .await
