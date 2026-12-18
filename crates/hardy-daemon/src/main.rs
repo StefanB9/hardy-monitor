@@ -88,10 +88,10 @@ async fn run(config: &AppConfig) -> Result<()> {
     let api_client = GymApiClient::new(config.gym.api_url.clone(), &config.network)?;
     tracing::info!(
         timezone = %schedule.timezone(),
-        weekday_open = config.schedule.weekday.open_hour,
-        weekday_close = config.schedule.weekday.close_hour,
-        weekend_open = config.schedule.weekend.open_hour,
-        weekend_close = config.schedule.weekend.close_hour,
+        weekday_open = %config.schedule.weekday.open(),
+        weekday_close = %config.schedule.weekday.close(),
+        weekend_open = %config.schedule.weekend.open(),
+        weekend_close = %config.schedule.weekend.close(),
         "schedule configured"
     );
 

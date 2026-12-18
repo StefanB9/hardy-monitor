@@ -74,10 +74,7 @@ high_occupancy_percent = 60.0
 # (desktop, Docker/UTC server, ...).
 timezone = "Europe/Berlin"
 
-[schedule.weekday]
-open_hour = 6
-close_hour = 23
-
-[schedule.weekend]
-open_hour = 9
-close_hour = 21
+# Gym-local "HH:MM"; "24:00" closes at midnight, "00:00"–"24:00" never closes.
+# Holidays use the weekend hours.
+weekday = { open = "06:00", close = "23:00" }
+weekend = { open = "09:00", close = "21:00" }

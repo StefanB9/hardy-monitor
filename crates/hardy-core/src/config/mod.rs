@@ -17,7 +17,7 @@ use connection::{
 pub use display::{RefreshConfig, ThresholdsConfig, WindowConfig};
 pub use ml::MlConfig;
 pub use notifications::NotificationConfig;
-pub use schedule::{ScheduleConfig, ScheduleHours};
+pub use schedule::{LocalTime, ScheduleConfig, ScheduleHours};
 pub use secret::SecretString;
 use serde::Deserialize;
 use tracing::warn;
@@ -72,10 +72,10 @@ impl AppConfig {
             .set_default("thresholds.low_occupancy_percent", 40.0)?
             .set_default("thresholds.high_occupancy_percent", 75.0)?
             .set_default("schedule.timezone", "Europe/Berlin")?
-            .set_default("schedule.weekday.open_hour", 6)?
-            .set_default("schedule.weekday.close_hour", 23)?
-            .set_default("schedule.weekend.open_hour", 9)?
-            .set_default("schedule.weekend.close_hour", 21)?
+            .set_default("schedule.weekday.open", "06:00")?
+            .set_default("schedule.weekday.close", "23:00")?
+            .set_default("schedule.weekend.open", "09:00")?
+            .set_default("schedule.weekend.close", "21:00")?
 
             .set_default("ml.enabled", true)?
             .set_default("ml.training_window_days", 56_i64)?
@@ -234,8 +234,8 @@ mod tests {
         assert!(thresholds.high_occupancy_percent <= 100.0);
 
         let schedule = ScheduleConfig::default();
-        assert!(schedule.weekday.open_hour < schedule.weekday.close_hour);
-        assert!(schedule.weekend.open_hour < schedule.weekend.close_hour);
+        assert!(schedule.weekday.open() < schedule.weekday.close());
+        assert!(schedule.weekend.open() < schedule.weekend.close());
     }
 
     #[test]
@@ -256,10 +256,8 @@ mod tests {
     fn test_config_schedule_hours_in_valid_range() -> Result<()> {
         let config = AppConfig::load()?;
 
-        assert!(config.schedule.weekday.open_hour < 24);
-        assert!(config.schedule.weekday.close_hour <= 24);
-        assert!(config.schedule.weekend.open_hour < 24);
-        assert!(config.schedule.weekend.close_hour <= 24);
+        assert!(config.schedule.weekday.open() < config.schedule.weekday.close());
+        assert!(config.schedule.weekend.open() < config.schedule.weekend.close());
 
         Ok(())
     }

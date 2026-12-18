@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
-use hardy_core::{DataRepairer, GymSchedule, db::DataSource, repair::NightlyRepair};
+use hardy_core::{
+    DataRepairer, GymSchedule, config::ScheduleHours, db::DataSource, repair::NightlyRepair,
+};
 
 /// Plenty of time for a nightly repair in tests.
 const BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
@@ -286,5 +288,79 @@ async fn test_repair_leaves_a_day_alone_until_it_has_closed() -> Result<()> {
     assert_eq!(during.len(), 2, "untouched while open: {during:?}");
     assert_eq!(closed.days_processed, 1);
     assert_eq!(closed.boundary_entries_added, 2);
+    Ok(())
+}
+
+fn schedule(weekday: (&str, &str), weekend: (&str, &str)) -> Result<GymSchedule> {
+    let hours = |(open, close): (&str, &str)| -> Result<ScheduleHours> {
+        Ok(ScheduleHours::new(open.parse()?, close.parse()?)?)
+    };
+    Ok(GymSchedule::with_hours(
+        chrono_tz::Europe::Berlin,
+        hours(weekday)?,
+        hours(weekend)?,
+    ))
+}
+
+#[tokio::test]
+async fn test_repair_anchors_a_midnight_closing_on_the_next_day() -> Result<()> {
+    let tdb = common::TestDatabase::new().await?;
+    // Germering: 06:00–24:00. Monday 23:58 local, and Tuesday 00:00 local
+    // (the closing minute) measured above zero.
+    let schedule = schedule(("06:00", "24:00"), ("06:00", "24:00"))?;
+    tdb.db.insert_record(utc(10, 0)?, 40.0).await?;
+    tdb.db.insert_record(utc(21, 58)?, 12.0).await?;
+    tdb.db.insert_record(utc(22, 0)?, 9.0).await?;
+    tdb.db.insert_record(utc(22, 1)?, 9.0).await?;
+    let repairer = DataRepairer::new(Arc::new(tdb.db.clone()), schedule);
+    let monday = NaiveDate::from_ymd_opt(2024, 6, 17).context("date")?;
+    let tuesday = monday.succ_opt().context("tuesday")?;
+
+    let summary = repairer
+        .repair_date_range(monday, tuesday, utc(23, 0)? + Duration::days(1), None)
+        .await?;
+    let rows = tdb
+        .db
+        .get_history_range(utc(0, 0)?, utc(23, 59)? + Duration::days(1))
+        .await?;
+    tdb.cleanup().await;
+
+    let at = |t: DateTime<Utc>| rows.iter().find(|r| r.timestamp == t);
+    let closing = at(utc(22, 0)?).context("closing minute kept")?;
+    assert_eq!(closing.percentage, 0.0, "closing minute zeroed");
+    assert_eq!(closing.source, DataSource::Boundary);
+    assert!(at(utc(22, 1)?).is_none(), "00:01 Tuesday is after closing");
+    assert!(at(utc(4, 0)?).is_some(), "Monday opening anchored");
+    assert!(summary.records_deleted >= 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_repair_adds_no_boundaries_to_an_always_open_gym() -> Result<()> {
+    let tdb = common::TestDatabase::new().await?;
+    // The Gym: 00:00–24:00. Readings around Monday's local midnights.
+    let schedule = schedule(("00:00", "24:00"), ("00:00", "24:00"))?;
+    tdb.db.insert_record(utc(1, 0)?, 7.0).await?;
+    tdb.db.insert_record(utc(21, 59)?, 15.0).await?;
+    tdb.db.insert_record(utc(22, 0)?, 14.0).await?;
+    let repairer = DataRepairer::new(Arc::new(tdb.db.clone()), schedule);
+    let monday = NaiveDate::from_ymd_opt(2024, 6, 17).context("date")?;
+
+    let summary = repairer
+        .repair_date_range(monday, monday, utc(23, 0)?, None)
+        .await?;
+    let rows = tdb
+        .db
+        .get_history_range(utc(0, 0)? - Duration::days(1), utc(23, 59)?)
+        .await?;
+    tdb.cleanup().await;
+
+    assert_eq!(summary.boundary_entries_added, 0);
+    assert_eq!(summary.records_deleted, 0);
+    assert!(
+        rows.iter()
+            .all(|r| r.source != DataSource::Boundary && r.percentage > 0.0),
+        "no zero anchors at midnight: {rows:?}"
+    );
     Ok(())
 }

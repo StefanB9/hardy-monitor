@@ -4,8 +4,8 @@ use super::AppConfig;
 use crate::error::AppError;
 
 impl AppConfig {
-    /// Rejects values that would make the app misbehave (e.g. inverted opening
-    /// hours or thresholds, zero intervals).
+    /// Rejects values that would make the app misbehave (e.g. inverted
+    /// thresholds, zero intervals); inverted opening hours fail to deserialise.
     pub fn validate(&self) -> Result<(), AppError> {
         if self.database.max_connections == 0 {
             return Err(AppError::Config(
@@ -21,30 +21,6 @@ impl AppConfig {
             return Err(AppError::Config(
                 "database.acquire_timeout_secs must be > 0".to_string(),
             ));
-        }
-
-        for (label, hours) in [
-            ("schedule.weekday", self.schedule.weekday),
-            ("schedule.weekend", self.schedule.weekend),
-        ] {
-            if hours.open_hour > 24 {
-                return Err(AppError::Config(format!(
-                    "{label}.open_hour must be <= 24, got {}",
-                    hours.open_hour
-                )));
-            }
-            if hours.close_hour > 24 {
-                return Err(AppError::Config(format!(
-                    "{label}.close_hour must be <= 24, got {}",
-                    hours.close_hour
-                )));
-            }
-            if hours.open_hour >= hours.close_hour {
-                return Err(AppError::Config(format!(
-                    "{label}.open_hour ({}) must be < close_hour ({})",
-                    hours.open_hour, hours.close_hour
-                )));
-            }
         }
 
         if !(0.0..=100.0).contains(&self.thresholds.low_occupancy_percent) {
@@ -136,25 +112,6 @@ mod tests {
     #[test]
     fn test_validate_defaults_pass() {
         assert!(valid_app_config().validate().is_ok());
-    }
-
-    #[test]
-    fn test_validate_schedule_open_ge_close_fails() {
-        let mut cfg = valid_app_config();
-        cfg.schedule.weekday.open_hour = 10;
-        cfg.schedule.weekday.close_hour = 10;
-        assert!(cfg.validate().is_err());
-
-        cfg.schedule.weekday.open_hour = 12;
-        cfg.schedule.weekday.close_hour = 10;
-        assert!(cfg.validate().is_err());
-    }
-
-    #[test]
-    fn test_validate_schedule_hour_exceeds_24_fails() {
-        let mut cfg = valid_app_config();
-        cfg.schedule.weekend.close_hour = 25;
-        assert!(cfg.validate().is_err());
     }
 
     #[test]

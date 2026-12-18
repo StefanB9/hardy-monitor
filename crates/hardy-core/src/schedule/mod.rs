@@ -1,31 +1,32 @@
 mod holidays;
 mod hours;
 
-use chrono::{DateTime, Datelike, Timelike, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Timelike, Utc};
 use chrono_tz::Tz;
 pub use holidays::is_bavarian_holiday;
 
-use crate::config::ScheduleConfig;
+use crate::config::{LocalTime, ScheduleConfig, ScheduleHours};
 
 /// Opening hours of the gym, evaluated in the gym's own timezone.
 #[derive(Debug, Clone)]
 pub struct GymSchedule {
     timezone: Tz,
-    weekday_open: u32,
-    weekday_close: u32,
-    weekend_open: u32,
-    weekend_close: u32,
+    weekday: ScheduleHours,
+    weekend: ScheduleHours,
 }
 
 impl GymSchedule {
     /// Schedule from the configured hours and timezone.
     pub fn new(config: &ScheduleConfig) -> Self {
+        Self::with_hours(config.timezone, config.weekday, config.weekend)
+    }
+
+    /// Schedule with the given weekday and weekend (and holiday) hours.
+    pub fn with_hours(timezone: Tz, weekday: ScheduleHours, weekend: ScheduleHours) -> Self {
         Self {
-            timezone: config.timezone,
-            weekday_open: config.weekday.open_hour,
-            weekday_close: config.weekday.close_hour,
-            weekend_open: config.weekend.open_hour,
-            weekend_close: config.weekend.close_hour,
+            timezone,
+            weekday,
+            weekend,
         }
     }
 
@@ -35,21 +36,39 @@ impl GymSchedule {
         self.timezone
     }
 
+    /// The opening hours that apply on `date` (a gym-local calendar day);
+    /// holidays use weekend hours.
+    pub fn hours_on(&self, date: NaiveDate) -> ScheduleHours {
+        if is_bavarian_holiday(date) || date.weekday().number_from_monday() > 5 {
+            self.weekend
+        } else {
+            self.weekday
+        }
+    }
+
+    /// Whether the gym never closes. Its days still end at local midnight,
+    /// which then serves as the "closing" for day-based work (repair,
+    /// nightly runs).
+    pub fn always_open(&self) -> bool {
+        self.weekday.is_all_day() && self.weekend.is_all_day()
+    }
+
     /// Whether the gym is open at the given instant, judged by the wall clock
-    /// in the gym's timezone.
+    /// in the gym's timezone. The closing minute itself counts as open; for a
+    /// midnight closing that minute is 00:00 of the next day.
     pub fn is_open(&self, time: &DateTime<Utc>) -> bool {
         let time = time.with_timezone(&self.timezone);
         let date = time.date_naive();
-        let hour = time.hour();
-        let minute = time.minute();
+        let minute = time.hour() * 60 + time.minute();
+        let hours = self.hours_on(date);
 
-        if is_bavarian_holiday(date) || date.weekday().number_from_monday() > 5 {
-            (self.weekend_open..self.weekend_close).contains(&hour)
-                || (hour == self.weekend_close && minute == 0)
-        } else {
-            (self.weekday_open..self.weekday_close).contains(&hour)
-                || (hour == self.weekday_close && minute == 0)
+        if (hours.open().minutes()..=hours.close().minutes()).contains(&minute) {
+            return true;
         }
+        minute == 0
+            && date
+                .pred_opt()
+                .is_some_and(|previous| self.hours_on(previous).close() == LocalTime::END_OF_DAY)
     }
 }
 
@@ -62,6 +81,7 @@ impl Default for GymSchedule {
 #[cfg(test)]
 mod tests {
 
+    use anyhow::{Context, Result};
     use chrono::{TimeZone, Utc};
     use chrono_tz::{Europe::Berlin, Tz};
 
@@ -152,12 +172,83 @@ mod tests {
     }
 
     #[test]
-    fn test_schedule_default_values() {
+    fn test_schedule_default_values() -> Result<()> {
         let schedule = GymSchedule::default();
-        assert_eq!(schedule.weekday_open, 6);
-        assert_eq!(schedule.weekday_close, 23);
-        assert_eq!(schedule.weekend_open, 9);
-        assert_eq!(schedule.weekend_close, 21);
+        assert_eq!(schedule.weekday, hours(6, 0, 23, 0)?);
+        assert_eq!(schedule.weekend, hours(9, 0, 21, 0)?);
+        assert!(!schedule.always_open());
+        Ok(())
+    }
+
+    fn hours(open_h: u32, open_m: u32, close_h: u32, close_m: u32) -> Result<ScheduleHours> {
+        let open = LocalTime::new(open_h, open_m).context("open")?;
+        let close = LocalTime::new(close_h, close_m).context("close")?;
+        ScheduleHours::new(open, close).context("hours")
+    }
+
+    #[test]
+    fn test_hours_on_uses_weekend_hours_on_weekends_and_holidays() -> Result<()> {
+        let schedule = GymSchedule::default();
+        let day = |m, d| NaiveDate::from_ymd_opt(2024, m, d).context("date");
+        assert_eq!(schedule.hours_on(day(2, 12)?), hours(6, 0, 23, 0)?);
+        assert_eq!(schedule.hours_on(day(2, 17)?), hours(9, 0, 21, 0)?);
+        assert_eq!(schedule.hours_on(day(12, 25)?), hours(9, 0, 21, 0)?);
+        Ok(())
+    }
+
+    #[test]
+    fn test_is_open_at_half_hour_opening_and_closing() -> Result<()> {
+        // Greifenberg opens 06:30, Gauting closes 22:30 on weekdays.
+        let schedule = GymSchedule::with_hours(Berlin, hours(6, 30, 22, 30)?, hours(9, 0, 21, 0)?);
+        assert!(!schedule.is_open(&make_local_datetime(2024, 2, 12, 6, 29)));
+        assert!(schedule.is_open(&make_local_datetime(2024, 2, 12, 6, 30)));
+        assert!(schedule.is_open(&make_local_datetime(2024, 2, 12, 22, 30)));
+        assert!(!schedule.is_open(&make_local_datetime(2024, 2, 12, 22, 31)));
+        Ok(())
+    }
+
+    #[test]
+    fn test_is_open_with_midnight_closing() -> Result<()> {
+        // Germering: 06:00–24:00 every day.
+        let all = hours(6, 0, 24, 0)?;
+        let schedule = GymSchedule::with_hours(Berlin, all, all);
+        assert!(schedule.is_open(&make_local_datetime(2024, 2, 12, 23, 59)));
+        // The closing minute is 00:00 of the next day.
+        assert!(schedule.is_open(&make_local_datetime(2024, 2, 13, 0, 0)));
+        assert!(!schedule.is_open(&make_local_datetime(2024, 2, 13, 0, 1)));
+        assert!(!schedule.is_open(&make_local_datetime(2024, 2, 13, 5, 59)));
+        Ok(())
+    }
+
+    #[test]
+    fn test_midnight_after_an_earlier_closing_stays_closed() {
+        // Default hours close at 23:00 / 21:00, so 00:00 is never open.
+        let schedule = GymSchedule::default();
+        assert!(!schedule.is_open(&make_local_datetime(2024, 2, 13, 0, 0)));
+    }
+
+    #[test]
+    fn test_always_open_gym_is_open_around_the_clock() {
+        // The Gym: 00:00–24:00 every day, across DST changes.
+        let schedule =
+            GymSchedule::with_hours(Berlin, ScheduleHours::ALL_DAY, ScheduleHours::ALL_DAY);
+        assert!(schedule.always_open());
+        for (m, d, h, mi) in [
+            (2, 12, 0, 0),
+            (2, 12, 3, 17),
+            (2, 17, 23, 59),
+            (3, 31, 3, 0),
+            (10, 27, 1, 30),
+        ] {
+            assert!(schedule.is_open(&make_local_datetime(2024, m, d, h, mi)));
+        }
+    }
+
+    #[test]
+    fn test_always_open_requires_both_kinds_of_day() -> Result<()> {
+        let schedule = GymSchedule::with_hours(Berlin, ScheduleHours::ALL_DAY, hours(6, 0, 24, 0)?);
+        assert!(!schedule.always_open());
+        Ok(())
     }
 
     #[test]

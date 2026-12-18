@@ -67,7 +67,9 @@ impl WeekGrid {
             NaiveDate::from_ymd_opt(2024, 7, 1)
                 .and_then(|monday| monday.checked_add_days(chrono::Days::new(day as u64)))
                 .map_or(0..0, |date| {
-                    schedule.get_open_hour(date)..schedule.get_close_hour(date)
+                    // An hour is shown when the gym is open for any of it.
+                    let hours = schedule.hours_on(date);
+                    hours.open().hour()..hours.close().minutes().div_ceil(60)
                 })
         });
         Self { values, open }
@@ -119,6 +121,8 @@ impl WeekGrid {
 
 #[cfg(test)]
 mod tests {
+    use hardy_core::config::ScheduleHours;
+
     use super::*;
 
     #[test]
@@ -164,6 +168,27 @@ mod tests {
         // Saturday 07:00 is before weekend opening: closed despite a value.
         assert_eq!(grid.cell(5, 7), Cell::Closed);
         assert_eq!(grid.cell(0, 3), Cell::Closed);
+    }
+
+    #[test]
+    fn test_week_grid_shows_hours_open_for_part_of_the_hour() -> anyhow::Result<()> {
+        // Greifenberg-like weekdays 06:30–22:30; weekends open until midnight.
+        let hours = |open: &str, close: &str| -> anyhow::Result<ScheduleHours> {
+            Ok(ScheduleHours::new(open.parse()?, close.parse()?)?)
+        };
+        let schedule = GymSchedule::with_hours(
+            GymSchedule::default().timezone(),
+            hours("06:30", "22:30")?,
+            hours("06:00", "24:00")?,
+        );
+        let grid = WeekGrid::new(&[], &schedule);
+        assert_eq!(grid.cell(0, 5), Cell::Closed);
+        assert_eq!(grid.cell(0, 6), Cell::NoData);
+        assert_eq!(grid.cell(0, 22), Cell::NoData);
+        assert_eq!(grid.cell(0, 23), Cell::Closed);
+        assert_eq!(grid.cell(6, 23), Cell::NoData);
+        assert_eq!(grid.hour_span(), 6..24);
+        Ok(())
     }
 
     #[test]
