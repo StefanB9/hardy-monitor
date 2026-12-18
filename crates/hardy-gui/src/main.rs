@@ -172,7 +172,7 @@ fn main() -> Result<()> {
         update,
         view,
     )
-    .title("Hardy's Gym Monitor")
+    .title(title)
     .subscription(subscription)
     .theme(theme)
     .window(iced::window::Settings {
@@ -190,6 +190,10 @@ fn main() -> Result<()> {
 
 fn update(app: &mut HardyMonitorApp, message: Message) -> iced::Task<Message> {
     app.update(message)
+}
+
+fn title(app: &HardyMonitorApp) -> String {
+    app.title()
 }
 
 fn view(app: &HardyMonitorApp) -> iced::Element<'_, Message> {

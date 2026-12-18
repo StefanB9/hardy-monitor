@@ -30,7 +30,7 @@ impl HardyMonitorApp {
                 text("Hardy Monitor")
                     .size(style::TEXT_HEADING)
                     .color(style::TEXT_PRIMARY),
-                text("Gym occupancy")
+                text(self.gym_name.as_str())
                     .size(style::TEXT_CAPTION)
                     .color(style::TEXT_TERTIARY),
             ]
@@ -38,7 +38,7 @@ impl HardyMonitorApp {
         .spacing(style::SPACE_M)
         .align_y(Alignment::Center);
 
-        let mut nav = column![].spacing(style::SPACE_XS);
+        let mut nav = column![self.nav_button(ViewMode::Gyms)].spacing(style::SPACE_XS);
         for mode in ViewMode::ALL {
             nav = nav.push(self.nav_button(mode));
         }

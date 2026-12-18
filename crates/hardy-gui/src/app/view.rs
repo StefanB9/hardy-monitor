@@ -10,8 +10,8 @@ use crate::{
     style::{self},
     time_range::can_step_back,
     views::{
-        self, DataProps, ForecastsProps, InsightsProps, MaintenanceProps, NowProps, PlanProps,
-        WeekProps, components::secondary_button, schema_notice::SchemaGate,
+        self, DataProps, ForecastsProps, GymsProps, InsightsProps, MaintenanceProps, NowProps,
+        PlanProps, WeekProps, components::secondary_button, schema_notice::SchemaGate,
     },
 };
 
@@ -22,6 +22,12 @@ impl HardyMonitorApp {
             return views::schema_notice::view(&self.schema);
         }
         let content = match self.ui.current_view {
+            ViewMode::Gyms => views::gyms::view(&GymsProps {
+                cards: self.gym_cards(),
+                selected: self.gym,
+                low_threshold: self.config.thresholds.low_occupancy_percent,
+                high_threshold: self.config.thresholds.high_occupancy_percent,
+            }),
             ViewMode::Now => views::now::view(&self.now_props()),
             ViewMode::Week => views::week::view(WeekProps {
                 grid: &self.data.week_grid,
@@ -165,12 +171,19 @@ impl HardyMonitorApp {
             .with_timezone(&tz)
             .format("%A, %-d %B")
             .to_string();
+        // The overview covers all gyms, the other views the selected one.
+        let in_overview = self.ui.current_view == ViewMode::Gyms;
+        let caption = if in_overview {
+            date
+        } else {
+            format!("{} · {date}", self.gym_name)
+        };
 
         let (dot, status): (Color, String) = if self.is_updating() {
             (style::ACCENT, "Updating…".to_string())
         } else if let Some(e) = self.errors.latest() {
             (style::DANGER, e.to_string())
-        } else if let Some(warning) = self.freshness().warning(tz) {
+        } else if !in_overview && let Some(warning) = self.freshness().warning(tz) {
             (style::WARNING, warning)
         } else {
             match self.data.last_update {
@@ -203,7 +216,7 @@ impl HardyMonitorApp {
                 text(self.ui.current_view.title())
                     .size(style::TEXT_TITLE)
                     .color(style::TEXT_PRIMARY),
-                text(date)
+                text(caption)
                     .size(style::TEXT_CAPTION)
                     .color(style::TEXT_TERTIARY),
             ]

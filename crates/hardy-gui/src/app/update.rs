@@ -17,9 +17,9 @@ use crate::{
 impl HardyMonitorApp {
     /// Handles one message and returns the follow-up tasks.
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        if message.finishes_load() {
-            self.ui.pending.finish();
-        }
+        let Some(message) = self.accept(message) else {
+            return Task::none();
+        };
         if self.schema != SchemaGate::Ready {
             return self.update_blocked(message);
         }
@@ -41,7 +41,7 @@ impl HardyMonitorApp {
             }
             Message::FetchTick => {
                 // Settings may change from the phone at any time.
-                Task::batch([self.poll(), self.load_alert_settings()])
+                Task::batch([self.poll(), self.load_alert_settings(), self.poll_gyms()])
             }
             Message::RefreshNow => self.refresh_all(),
             Message::FirstReadingLoaded(result) => {
@@ -115,7 +115,25 @@ impl HardyMonitorApp {
             | Message::PlanDaySelected(_)
             | Message::PlanLengthSelected(_)
             | Message::PlanRangeChanged(..) => self.update_plan(message),
+            Message::GymSelected(_) | Message::GymsLoaded(_) | Message::GymDaysLoaded(_) => {
+                self.update_gyms(message)
+            }
+            // Unwrapped above.
+            Message::ForGym(..) => Task::none(),
         }
+    }
+
+    /// Counts a finished load and unwraps the message, or drops it if it was
+    /// loaded for a gym that is no longer selected.
+    fn accept(&mut self, message: Message) -> Option<Message> {
+        if message.finishes_load() {
+            self.ui.pending.finish();
+        }
+        if message.is_stale_for(self.gym) {
+            tracing::debug!("dropping a result loaded for another gym");
+            return None;
+        }
+        Some(message.without_gym())
     }
 
     /// The Plan tab: its averages and choices.
@@ -209,6 +227,9 @@ impl HardyMonitorApp {
                     ViewMode::Forecasts => {
                         Task::batch([self.load_performance(), self.load_accuracy()])
                     }
+                    ViewMode::Gyms => {
+                        Task::batch([self.load_gyms_overview(), self.load_gym_days()])
+                    }
                     ViewMode::Maintenance | ViewMode::Now => Task::none(),
                 }
             }
@@ -278,7 +299,11 @@ impl HardyMonitorApp {
                 self.ui.plan_cache.clear();
                 return Task::none();
             }
-            ViewMode::Week | ViewMode::Insights | ViewMode::Forecasts | ViewMode::Maintenance => {
+            ViewMode::Week
+            | ViewMode::Insights
+            | ViewMode::Forecasts
+            | ViewMode::Maintenance
+            | ViewMode::Gyms => {
                 return Task::none();
             }
         }

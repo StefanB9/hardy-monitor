@@ -33,7 +33,12 @@ impl HardyMonitorApp {
         done: impl FnOnce(T) -> Message + Send + 'static,
     ) -> Task<Message> {
         self.ui.pending.begin(Instant::now());
-        Task::perform(work, done)
+        // Tagged with the gym, so a result arriving after a switch to
+        // another gym can be dropped.
+        let gym = self.gym;
+        Task::perform(work, move |result| {
+            Message::ForGym(gym, Box::new(done(result)))
+        })
     }
 
     pub(super) fn check_schema(&self) -> Task<Message> {
