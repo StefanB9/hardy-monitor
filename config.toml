@@ -42,10 +42,11 @@ ntfy_server = "https://ntfy.sh"
 # the environment, never here.
 #
 # Topic the daemon reads commands from (must differ from ntfy_topic). Send:
-#   on            arm until closing at the current threshold
-#   on 25 2h      arm below 25% for 2 hours (1-12h), or "always"/"closing"
-#   off           disarm
-#   status        reply with the current state
+# (<gym> is a key from [[gyms]], e.g. ffb, or "all" for every gym)
+#   on <gym>          arm until the gym closes, at its current threshold
+#   on <gym> 25 2h    arm below 25% for 2 hours (1-12h), or "always"/"closing"
+#   off <gym>         disarm
+#   status [<gym>]    reply with the state; every gym when none is named
 # control_topic = "pick-a-random-name"
 # Minimum seconds between consecutive alerts
 cooldown_secs = 300

@@ -7,9 +7,9 @@ mod common;
 use anyhow::{Context, Result};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use hardy_core::{
-    GymSchedule,
+    GymId, GymSchedule,
     alert::{AlertDuration, AlertService, AlertSettings, SettingsSource},
-    config::{NetworkConfig, NotificationConfig},
+    config::{NetworkConfig, NotificationConfig, default_gyms},
     health::{HEALTH_TITLE, HealthEvent},
 };
 use wiremock::{
@@ -39,10 +39,10 @@ fn config(server: &MockServer, control: bool) -> NotificationConfig {
 
 fn service(server: &MockServer, control: bool, now: DateTime<Utc>) -> Result<AlertService> {
     AlertService::new(
-        common::GYM,
+        &default_gyms(),
+        chrono_tz::Europe::Berlin,
         &config(server, control),
         &NetworkConfig::default(),
-        GymSchedule::default(),
         now,
     )
     .context("alert service should build")
@@ -76,12 +76,14 @@ async fn test_alert_service_on_command_arms_and_replies() -> Result<()> {
     mock_poll(
         &server,
         &start.timestamp().to_string(),
-        &[("m1", "on 25 2h")],
+        &[("m1", "on ffb 25 2h")],
     )
     .await;
     Mock::given(method("POST"))
         .and(path("/alerts"))
-        .and(body_string_contains("On below 25% until 12:01"))
+        .and(body_string_contains(
+            "Fürstenfeldbruck: On below 25% until 12:01",
+        ))
         .respond_with(ResponseTemplate::new(200))
         .expect(1)
         .mount(&server)
@@ -121,17 +123,21 @@ async fn test_alert_service_off_and_status_commands() -> Result<()> {
     mock_poll(
         &server,
         &start.timestamp().to_string(),
-        &[("m1", "status"), ("m2", "off")],
+        &[("m1", "status ffb"), ("m2", "off ffb")],
     )
     .await;
     Mock::given(method("POST"))
-        .and(body_string_contains("On below 40% (no expiry)"))
+        .and(body_string_contains(
+            "Fürstenfeldbruck: On below 40% (no expiry)",
+        ))
         .respond_with(ResponseTemplate::new(200))
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("POST"))
-        .and(body_string_contains("Off (threshold 40%)"))
+        .and(body_string_contains(
+            "Fürstenfeldbruck: Off (threshold 40%)",
+        ))
         .respond_with(ResponseTemplate::new(200))
         .expect(1)
         .mount(&server)
@@ -225,7 +231,9 @@ async fn test_alert_service_publishes_alert_once_per_dip() -> Result<()> {
     tdb.db.save_alert_settings(common::GYM, &armed).await?;
     Mock::given(method("POST"))
         .and(path("/alerts"))
-        .and(body_string_contains("Quiet now: 20% (below 30%)"))
+        .and(body_string_contains(
+            "Fürstenfeldbruck: Quiet now: 20% (below 30%)",
+        ))
         .respond_with(ResponseTemplate::new(200))
         .expect(1)
         .mount(&server)
@@ -233,14 +241,18 @@ async fn test_alert_service_publishes_alert_once_per_dip() -> Result<()> {
 
     let mut svc = service(&server, false, local(9, 0)?)?;
     let now = local(10, 0)?;
-    assert!(svc.process_reading(&tdb.db, 45.0, now).await?.is_none());
     assert!(
-        svc.process_reading(&tdb.db, 20.0, now + TimeDelta::minutes(1))
+        svc.process_reading(&tdb.db, common::GYM, 45.0, now)
+            .await?
+            .is_none()
+    );
+    assert!(
+        svc.process_reading(&tdb.db, common::GYM, 20.0, now + TimeDelta::minutes(1))
             .await?
             .is_some()
     );
     assert!(
-        svc.process_reading(&tdb.db, 18.0, now + TimeDelta::minutes(2))
+        svc.process_reading(&tdb.db, common::GYM, 18.0, now + TimeDelta::minutes(2))
             .await?
             .is_none()
     );
@@ -256,7 +268,7 @@ async fn test_alert_service_no_alert_when_disarmed() -> Result<()> {
 
     let mut svc = service(&server, false, local(9, 0)?)?;
     assert!(
-        svc.process_reading(&tdb.db, 1.0, local(12, 0)?)
+        svc.process_reading(&tdb.db, common::GYM, 1.0, local(12, 0)?)
             .await?
             .is_none()
     );
@@ -316,5 +328,175 @@ async fn test_alert_service_publishes_health_events_in_gym_time() -> Result<()> 
         reason: "insert failed".to_string(),
     })
     .await;
+    Ok(())
+}
+
+/// Gauting, id 4.
+fn gauting() -> Result<GymId> {
+    GymId::new(4).context("Gauting's id")
+}
+
+async fn mock_reply(server: &MockServer, text: &str) {
+    Mock::given(method("POST"))
+        .and(path("/alerts"))
+        .and(body_string_contains(text))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn test_alert_service_on_all_arms_every_gym() -> Result<()> {
+    let tdb = common::TestDatabase::new().await?;
+    let server = MockServer::start().await;
+    let start = local(10, 0)?;
+    mock_poll(
+        &server,
+        &start.timestamp().to_string(),
+        &[("m1", "on all 30 always")],
+    )
+    .await;
+    mock_reply(
+        &server,
+        "Greifenberg: On below 30% (no expiry)\nLandsberg: On below 30% (no expiry)",
+    )
+    .await;
+
+    let mut svc = service(&server, true, start)?;
+    assert_eq!(svc.process_commands(&tdb.db, local(10, 1)?).await?, 1);
+    for gym in default_gyms() {
+        let settings = tdb.db.get_alert_settings(gym.id).await?;
+        assert!(settings.is_active(local(23, 0)?), "{} armed", gym.key);
+        assert_eq!(settings.threshold_percent(), 30.0);
+    }
+
+    tdb.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_alert_service_status_without_gym_lists_every_gym() -> Result<()> {
+    let tdb = common::TestDatabase::new().await?;
+    let server = MockServer::start().await;
+    let start = local(10, 0)?;
+    let armed = AlertSettings::armed(
+        40.0,
+        AlertDuration::Always,
+        start,
+        &GymSchedule::default(),
+        SettingsSource::Gui,
+    )?;
+    tdb.db.save_alert_settings(gauting()?, &armed).await?;
+    mock_poll(&server, &start.timestamp().to_string(), &[("m1", "status")]).await;
+    mock_reply(
+        &server,
+        "Gauting: On below 40% (no expiry)\nFFB \"The Gym\": Off",
+    )
+    .await;
+
+    let mut svc = service(&server, true, start)?;
+    assert_eq!(svc.process_commands(&tdb.db, local(10, 1)?).await?, 1);
+    let replies = server.received_requests().await.unwrap_or_default();
+    let reply = replies
+        .iter()
+        .find(|r| r.method.as_str() == "POST")
+        .context("a reply")?;
+    let text = String::from_utf8(reply.body.clone())?;
+    assert_eq!(text.lines().count(), 6, "one line per gym: {text}");
+
+    tdb.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_alert_service_on_thegym_until_closing_means_midnight() -> Result<()> {
+    let tdb = common::TestDatabase::new().await?;
+    let server = MockServer::start().await;
+    let start = local(10, 0)?;
+    mock_poll(
+        &server,
+        &start.timestamp().to_string(),
+        &[("m1", "on thegym 30 closing")],
+    )
+    .await;
+    mock_reply(&server, "FFB \"The Gym\": On below 30% until 00:00").await;
+
+    let mut svc = service(&server, true, start)?;
+    assert_eq!(svc.process_commands(&tdb.db, local(10, 1)?).await?, 1);
+    let the_gym = GymId::new(5)?;
+    assert!(
+        tdb.db
+            .get_alert_settings(the_gym)
+            .await?
+            .is_active(local(23, 59)?)
+    );
+    assert!(!tdb.db.get_alert_settings(common::GYM).await?.enabled());
+
+    tdb.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_alert_service_commands_without_a_known_gym_reply_with_the_keys() -> Result<()> {
+    let tdb = common::TestDatabase::new().await?;
+    let server = MockServer::start().await;
+    let start = local(10, 0)?;
+    mock_poll(
+        &server,
+        &start.timestamp().to_string(),
+        &[("m1", "on 25"), ("m2", "off nowhere")],
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(body_string_contains("Gyms: greifenberg, landsberg, ffb"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let mut svc = service(&server, true, start)?;
+    assert_eq!(svc.process_commands(&tdb.db, local(10, 1)?).await?, 0);
+
+    tdb.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_alert_service_tracks_each_gyms_dip_separately() -> Result<()> {
+    let tdb = common::TestDatabase::new().await?;
+    let server = MockServer::start().await;
+    let armed = AlertSettings::armed(
+        30.0,
+        AlertDuration::Always,
+        local(9, 0)?,
+        &GymSchedule::default(),
+        SettingsSource::Gui,
+    )?;
+    tdb.db.save_alert_settings(common::GYM, &armed).await?;
+    tdb.db.save_alert_settings(gauting()?, &armed).await?;
+    mock_reply(&server, "Fürstenfeldbruck: Quiet now: 20%").await;
+    mock_reply(&server, "Gauting: Quiet now: 25%").await;
+
+    let mut svc = service(&server, false, local(9, 0)?)?;
+    let now = local(10, 0)?;
+    assert!(
+        svc.process_reading(&tdb.db, common::GYM, 20.0, now)
+            .await?
+            .is_some()
+    );
+    assert!(
+        svc.process_reading(&tdb.db, gauting()?, 25.0, now)
+            .await?
+            .is_some()
+    );
+    assert!(
+        svc.process_reading(&tdb.db, gauting()?, 24.0, now + TimeDelta::minutes(1))
+            .await?
+            .is_none(),
+        "still the same dip at Gauting"
+    );
+
+    tdb.cleanup().await;
     Ok(())
 }

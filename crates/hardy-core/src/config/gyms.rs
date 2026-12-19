@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use super::schedule::{LocalTime, ScheduleHours};
 use crate::{
+    alert::RESERVED_KEYS,
     error::AppError,
     gym::{GymId, GymKey},
     schedule::GymSchedule,
@@ -113,7 +114,8 @@ pub fn default_gyms() -> Vec<GymConfig> {
     configs
 }
 
-/// Rejects an empty list, duplicate ids or keys, empty names and endpoints
+/// Rejects an empty list, duplicate ids or keys, keys that phone commands
+/// would read as a keyword (`all`, `closing`, …), empty names and endpoints
 /// that are not http(s) URLs.
 pub(super) fn validate_gyms(gyms: &[GymConfig]) -> Result<(), AppError> {
     if gyms.is_empty() {
@@ -130,6 +132,12 @@ pub(super) fn validate_gyms(gyms: &[GymConfig]) -> Result<(), AppError> {
         if !keys.insert(&gym.key) {
             return Err(AppError::Config(format!(
                 "gym key {} is used twice",
+                gym.key
+            )));
+        }
+        if RESERVED_KEYS.contains(&gym.key.as_str()) {
+            return Err(AppError::Config(format!(
+                "gym key {} is a command word; pick another",
                 gym.key
             )));
         }
@@ -252,6 +260,12 @@ mod tests {
         bad_url = gym(1, "a")?;
         bad_url.api_url = "not a url".to_string();
         assert!(validate_gyms(&[bad_url]).is_err());
+        for keyword in ["all", "always", "closing", "close"] {
+            assert!(
+                validate_gyms(&[gym(1, keyword)?]).is_err(),
+                "{keyword} reads as a command word"
+            );
+        }
         validate_gyms(&[gym(1, "a")?, gym(2, "b")?])?;
         Ok(())
     }

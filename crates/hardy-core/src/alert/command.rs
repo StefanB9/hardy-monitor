@@ -1,27 +1,58 @@
 //! Commands sent from the phone to the ntfy control topic.
 //!
-//! Grammar (case-insensitive, any token order after `on`):
-//! `on [<0-100>[%]] [closing | always | <1-12>h]`, `off`, `status`.
+//! Grammar (case-insensitive; the gym comes right after the verb, the rest in
+//! any order): `on <gym|all> [<0-100>[%]] [closing | always | <1-12>h]`,
+//! `off <gym|all>`, `status [<gym|all>]`.
 
 use std::fmt;
 
 use super::settings::AlertDuration;
-use crate::error::AppError;
+use crate::{error::AppError, gym::GymKey};
+
+/// The gyms a command is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// Every configured gym.
+    All,
+    /// One gym, by key. Whether it is configured is checked when applied.
+    Gym(GymKey),
+}
 
 /// A parsed control command.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ControlCommand {
-    /// Arm alerts; `threshold_percent` `None` keeps the current threshold.
+    /// Arm alerts; `threshold_percent` `None` keeps each gym's threshold.
     On {
+        target: Target,
         threshold_percent: Option<f64>,
         duration: AlertDuration,
     },
-    Off,
-    Status,
+    Off {
+        target: Target,
+    },
+    /// The state of the gyms; all of them when no gym is named.
+    Status {
+        target: Target,
+    },
 }
 
-/// Reply sent for text that is not a command.
-pub const USAGE: &str = "Commands: on [25] [2h|always|closing], off, status";
+/// The keyword standing for every gym.
+const ALL: &str = "all";
+
+/// Words a gym key may not be, since commands would read them otherwise.
+pub const RESERVED_KEYS: [&str; 4] = [ALL, "always", "closing", "close"];
+
+/// Reply sent for text that is not a command, naming the gym keys.
+pub fn usage(keys: &[GymKey]) -> String {
+    let mut text = String::with_capacity(96 + keys.len() * 12);
+    text.push_str("Commands: on <gym> [25] [2h|always|closing], off <gym>, status [gym]. Gyms: ");
+    for key in keys {
+        text.push_str(key.as_str());
+        text.push_str(", ");
+    }
+    text.push_str(ALL);
+    text
+}
 
 impl ControlCommand {
     /// Parses a control message.
@@ -30,6 +61,7 @@ impl ControlCommand {
         let mut tokens = lowered.split_whitespace();
         let command = match tokens.next() {
             Some("on") => {
+                let target = parse_target(tokens.next())?;
                 let mut threshold_percent = None;
                 let mut duration = None;
                 for token in tokens {
@@ -40,12 +72,20 @@ impl ControlCommand {
                     }
                 }
                 return Ok(ControlCommand::On {
+                    target,
                     threshold_percent,
                     duration: duration.unwrap_or(AlertDuration::UntilClosing),
                 });
             }
-            Some("off") => ControlCommand::Off,
-            Some("status") => ControlCommand::Status,
+            Some("off") => ControlCommand::Off {
+                target: parse_target(tokens.next())?,
+            },
+            Some("status") => ControlCommand::Status {
+                target: match tokens.next() {
+                    None => Target::All,
+                    token => parse_target(token)?,
+                },
+            },
             _ => return Err(AppError::validation(format!("unknown command {text:?}"))),
         };
         match tokens.next() {
@@ -57,21 +97,55 @@ impl ControlCommand {
     }
 }
 
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Target::All => f.write_str(ALL),
+            Target::Gym(key) => write!(f, "{key}"),
+        }
+    }
+}
+
 impl fmt::Display for ControlCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ControlCommand::On {
+                target,
                 threshold_percent,
                 duration,
             } => {
-                f.write_str("on")?;
+                write!(f, "on {target}")?;
                 if let Some(t) = threshold_percent {
                     write!(f, " {t}")?;
                 }
                 write!(f, " {duration}")
             }
-            ControlCommand::Off => f.write_str("off"),
-            ControlCommand::Status => f.write_str("status"),
+            ControlCommand::Off { target } => write!(f, "off {target}"),
+            ControlCommand::Status { target } => write!(f, "status {target}"),
+        }
+    }
+}
+
+/// The gym token: `all` or a key. A missing gym is an error, so `on 25`
+/// is never read as a gym called "25" silently armed nowhere.
+fn parse_target(token: Option<&str>) -> Result<Target, AppError> {
+    match token {
+        None => Err(AppError::validation("name a gym, or all")),
+        Some(ALL) => Ok(Target::All),
+        Some(token) => {
+            if token
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b'.' || b == b'%')
+                || parse_duration(token).is_ok_and(|d| d.is_some())
+            {
+                return Err(AppError::validation(format!(
+                    "{token:?} is not a gym; the gym comes first"
+                )));
+            }
+            token
+                .parse()
+                .map(Target::Gym)
+                .map_err(|_| AppError::validation(format!("invalid gym {token:?}")))
         }
     }
 }
@@ -123,8 +197,17 @@ mod tests {
     use super::*;
     use crate::alert::settings::MAX_ARM_HOURS;
 
-    fn on(threshold_percent: Option<f64>, duration: AlertDuration) -> ControlCommand {
+    fn gym(key: &str) -> Result<Target> {
+        Ok(Target::Gym(key.parse()?))
+    }
+
+    fn on(
+        target: Target,
+        threshold_percent: Option<f64>,
+        duration: AlertDuration,
+    ) -> ControlCommand {
         ControlCommand::On {
+            target,
             threshold_percent,
             duration,
         }
@@ -133,19 +216,62 @@ mod tests {
     #[test]
     fn test_control_command_parses_valid_forms() -> Result<()> {
         let cases = [
-            ("on", on(None, AlertDuration::UntilClosing)),
-            ("ON", on(None, AlertDuration::UntilClosing)),
-            ("on 25", on(Some(25.0), AlertDuration::UntilClosing)),
-            ("on 25%", on(Some(25.0), AlertDuration::UntilClosing)),
-            ("on 25 2h", on(Some(25.0), AlertDuration::Hours(2))),
-            ("on 2h 25", on(Some(25.0), AlertDuration::Hours(2))),
-            ("on always", on(None, AlertDuration::Always)),
+            ("on ffb", on(gym("ffb")?, None, AlertDuration::UntilClosing)),
+            ("ON FFB", on(gym("ffb")?, None, AlertDuration::UntilClosing)),
             (
-                "  on   17.5   closing ",
-                on(Some(17.5), AlertDuration::UntilClosing),
+                "on gauting 25",
+                on(gym("gauting")?, Some(25.0), AlertDuration::UntilClosing),
             ),
-            ("off", ControlCommand::Off),
-            ("Status", ControlCommand::Status),
+            (
+                "on ffb 25%",
+                on(gym("ffb")?, Some(25.0), AlertDuration::UntilClosing),
+            ),
+            (
+                "on ffb 25 2h",
+                on(gym("ffb")?, Some(25.0), AlertDuration::Hours(2)),
+            ),
+            (
+                "on ffb 2h 25",
+                on(gym("ffb")?, Some(25.0), AlertDuration::Hours(2)),
+            ),
+            (
+                "on all always",
+                on(Target::All, None, AlertDuration::Always),
+            ),
+            (
+                "  on   thegym  17.5   closing ",
+                on(gym("thegym")?, Some(17.5), AlertDuration::UntilClosing),
+            ),
+            (
+                "off ffb",
+                ControlCommand::Off {
+                    target: gym("ffb")?,
+                },
+            ),
+            (
+                "off all",
+                ControlCommand::Off {
+                    target: Target::All,
+                },
+            ),
+            (
+                "Status",
+                ControlCommand::Status {
+                    target: Target::All,
+                },
+            ),
+            (
+                "status all",
+                ControlCommand::Status {
+                    target: Target::All,
+                },
+            ),
+            (
+                "status germering",
+                ControlCommand::Status {
+                    target: gym("germering")?,
+                },
+            ),
         ];
         for (text, expected) in cases {
             assert_eq!(ControlCommand::parse(text)?, expected, "{text:?}");
@@ -158,22 +284,38 @@ mod tests {
         for text in [
             "",
             "hello",
-            "on 120",
-            "on -5",
-            "on 0h",
-            "on 13h",
-            "on xh",
-            "on 25 30",
-            "on 2h always",
-            "off now",
-            "status please",
-            "on banana",
+            "on",
+            "off",
+            "on 25",
+            "on 2h",
+            "on ffb 120",
+            "on ffb -5",
+            "on ffb 0h",
+            "on ffb 13h",
+            "on ffb xh",
+            "on ffb 25 30",
+            "on ffb 2h always",
+            "on ffb banana",
+            "off ffb now",
+            "status ffb please",
+            "on ffb-1",
         ] {
             assert!(
                 matches!(ControlCommand::parse(text), Err(AppError::Validation(_))),
                 "{text:?} should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn test_usage_names_the_gym_keys() -> Result<()> {
+        let keys: Vec<GymKey> = vec!["ffb".parse()?, "gauting".parse()?];
+        assert_eq!(
+            usage(&keys),
+            "Commands: on <gym> [25] [2h|always|closing], off <gym>, status [gym]. Gyms: ffb, \
+             gauting, all"
+        );
+        Ok(())
     }
 
     fn arb_duration() -> impl Strategy<Value = AlertDuration> {
@@ -184,16 +326,27 @@ mod tests {
         ]
     }
 
+    fn arb_target() -> impl Strategy<Value = Target> {
+        prop_oneof![
+            Just(Target::All),
+            "[a-z][a-z0-9]{0,15}"
+                .prop_filter("not a keyword", |key| !RESERVED_KEYS
+                    .contains(&key.as_str()))
+                .prop_filter_map("valid key", |key| key.parse().ok().map(Target::Gym)),
+        ]
+    }
+
     fn arb_command() -> impl Strategy<Value = ControlCommand> {
         prop_oneof![
-            Just(ControlCommand::Off),
-            Just(ControlCommand::Status),
-            (prop::option::of(0u32..=100), arb_duration()).prop_map(|(t, duration)| {
-                ControlCommand::On {
+            arb_target().prop_map(|target| ControlCommand::Off { target }),
+            arb_target().prop_map(|target| ControlCommand::Status { target }),
+            (arb_target(), prop::option::of(0u32..=100), arb_duration()).prop_map(
+                |(target, t, duration)| ControlCommand::On {
+                    target,
                     threshold_percent: t.map(f64::from),
                     duration,
                 }
-            }),
+            ),
         ]
     }
 

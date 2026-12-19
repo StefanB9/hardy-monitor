@@ -212,3 +212,26 @@ checklist run.
 ## Dependencies
 
 None new.
+
+## PR 4 details: alerts per gym
+
+Approved answers: `all` may stand for every gym; `status` without a gym
+answers with one line per gym.
+
+- **Grammar:** `on <gym|all> [<0-100>[%]] [closing | always | <1-12>h]`,
+  `off <gym|all>`, `status [<gym|all>]`. The gym is the token right after the
+  verb and is a configured key (`ffb`, `thegym`, …). `on` / `off` without a
+  gym, or with an unknown one, is rejected with a reply naming the keys.
+- **Parsing:** `ControlCommand` gains a `target: Target { All, Gym(GymKey) }`;
+  the parser only checks the shape, the service resolves keys against the
+  configured gyms.
+- **Daemon:** one `AlertService` holds an engine and schedule per gym (cooldown
+  and dip tracking are per gym) and evaluates every stored reading of every
+  gym, not only the primary one. `closing` follows each gym's own hours (local
+  midnight for The Gym).
+- **Messages:** alerts read "Gauting: Quiet now: 18% (below 25%)"; replies
+  give one "<name>: <state>" line per gym changed or asked about. Health
+  messages already carry the gym name.
+- **GUI:** the alert controls already edit the selected gym's row; switching
+  gyms resets the desktop-popup engine so a dip at one gym is not carried to
+  another.

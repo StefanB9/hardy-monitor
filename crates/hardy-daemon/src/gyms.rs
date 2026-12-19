@@ -49,17 +49,16 @@ impl Gym {
 pub(crate) struct Recorded {
     /// Health messages to send, with the gym's name.
     pub(crate) health: Vec<(String, HealthEvent)>,
-    /// The alert gym's newly stored reading.
-    pub(crate) alert_reading: Option<f64>,
+    /// Newly stored readings, for each gym's alerts.
+    pub(crate) alert_readings: Vec<(GymId, f64)>,
 }
 
 /// Logs each gym's outcome for `slot` and feeds it to the gym's outage
-/// tracking; a newly stored reading of `alert_gym` is passed on for alerts.
+/// tracking; newly stored readings are passed on for alerts.
 pub(crate) fn record_outcomes(
     gyms: &mut [Gym],
     outcomes: &[(GymId, Outcome)],
     slot: DateTime<Utc>,
-    alert_gym: GymId,
 ) -> Recorded {
     let mut recorded = Recorded::default();
     for (id, outcome) in outcomes {
@@ -69,10 +68,8 @@ pub(crate) fn record_outcomes(
         log_outcome(&gym.name, slot, outcome);
         let event = match outcome {
             Outcome::Stored(stored) => {
-                if let Stored::Inserted(percentage) = stored
-                    && *id == alert_gym
-                {
-                    recorded.alert_reading = Some(*percentage);
+                if let Stored::Inserted(percentage) = stored {
+                    recorded.alert_readings.push((*id, *percentage));
                 }
                 gym.health.success(slot)
             }
@@ -142,7 +139,7 @@ mod tests {
     }
 
     #[test]
-    fn test_record_outcomes_tracks_health_and_alert_reading_per_gym() -> Result<()> {
+    fn test_record_outcomes_tracks_health_and_alert_readings_per_gym() -> Result<()> {
         // Outages are reported after one failed cycle.
         let mut gyms: Vec<Gym> = default_gyms()
             .iter()
@@ -161,8 +158,8 @@ mod tests {
             ),
             (germering, Outcome::TimedOut),
         ];
-        let recorded = record_outcomes(&mut gyms, &outcomes, slot, ffb);
-        assert_eq!(recorded.alert_reading, Some(40.0));
+        let recorded = record_outcomes(&mut gyms, &outcomes, slot);
+        assert_eq!(recorded.alert_readings, [(ffb, 40.0)]);
         let names: Vec<&str> = recorded
             .health
             .iter()
@@ -176,13 +173,12 @@ mod tests {
             (ffb, Outcome::Stored(Stored::SlotTaken(40.0))),
             (gauting, Outcome::Stored(Stored::Inserted(20.0))),
         ];
-        let recorded = record_outcomes(
-            &mut gyms,
-            &outcomes,
-            slot + chrono::TimeDelta::minutes(1),
-            ffb,
+        let recorded = record_outcomes(&mut gyms, &outcomes, slot + chrono::TimeDelta::minutes(1));
+        assert_eq!(
+            recorded.alert_readings,
+            [(gauting, 20.0)],
+            "only new readings"
         );
-        assert_eq!(recorded.alert_reading, None);
         assert!(matches!(
             recorded.health.as_slice(),
             [(name, HealthEvent::Recovered { .. })] if name == "Gauting"
