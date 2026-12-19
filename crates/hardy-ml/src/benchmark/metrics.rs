@@ -154,10 +154,13 @@ mod tests {
 
     #[test]
     fn test_pinball_penalises_the_wrong_side_more() {
-        // A 90 % bound below the actual value costs 0.9 per point.
-        assert_relative_eq!(pinball(0.9, 10.0, 8.0), 1.8);
-        assert_relative_eq!(pinball(0.9, 10.0, 12.0), 0.2);
-        assert_relative_eq!(pinball(0.1, 10.0, 8.0), 0.2);
+        // A 90 % bound below the actual value costs 0.9 per point. `q - 1.0`
+        // is inexact (0.9 - 1.0 ≠ -0.1 in binary), so the expected values
+        // hold to rounding, not to the last bit: approx 0.7 compares within
+        // one epsilon by default, which these sums miss by a rounding step.
+        assert_relative_eq!(pinball(0.9, 10.0, 8.0), 1.8, max_relative = 1e-12);
+        assert_relative_eq!(pinball(0.9, 10.0, 12.0), 0.2, max_relative = 1e-12);
+        assert_relative_eq!(pinball(0.1, 10.0, 8.0), 0.2, max_relative = 1e-12);
     }
 
     #[test]
