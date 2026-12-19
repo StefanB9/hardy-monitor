@@ -2,29 +2,38 @@
 //! and delivers alerts via ntfy.
 
 use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
 
 use super::{
-    command::{ControlCommand, USAGE},
+    command::{ControlCommand, Target, usage},
     engine::{Alert, AlertEngine, AlertRules},
     settings::{AlertSettings, SettingsSource},
 };
 use crate::{
-    config::{NetworkConfig, NotificationConfig},
+    config::{GymConfig, NetworkConfig, NotificationConfig},
     db::Database,
     error::AppError,
-    gym::GymId,
+    gym::{GymId, GymKey},
     health::{HEALTH_TITLE, HealthEvent},
     ntfy::{NtfyClient, PollSince},
     schedule::GymSchedule,
 };
 
-/// Alert state for one daemon process.
+/// One gym's alert state: its hours and its own dip and cooldown tracking.
+#[derive(Debug)]
+struct GymAlerts {
+    id: GymId,
+    key: GymKey,
+    name: String,
+    schedule: GymSchedule,
+    engine: AlertEngine,
+}
+
+/// Alert state for one daemon process, covering every configured gym.
 #[derive(Debug)]
 pub struct AlertService {
-    /// The gym whose settings the commands change and whose readings alert.
-    gym: GymId,
-    engine: AlertEngine,
-    schedule: GymSchedule,
+    gyms: Vec<GymAlerts>,
+    timezone: Tz,
     ntfy: Option<NtfyClient>,
     alert_topic: Option<String>,
     control_topic: Option<String>,
@@ -32,13 +41,13 @@ pub struct AlertService {
 }
 
 impl AlertService {
-    /// Alerts for `gym`. `now` is the start time: commands sent before it
-    /// are never replayed.
+    /// Alerts for `gyms`, whose hours are in `timezone`. `now` is the start
+    /// time: commands sent before it are never replayed.
     pub fn new(
-        gym: GymId,
+        gyms: &[GymConfig],
+        timezone: Tz,
         config: &NotificationConfig,
         network: &NetworkConfig,
-        schedule: GymSchedule,
         now: DateTime<Utc>,
     ) -> Result<Self, AppError> {
         let rules = AlertRules::new(
@@ -52,10 +61,19 @@ impl AlertService {
         } else {
             None
         };
+        let gyms = gyms
+            .iter()
+            .map(|gym| GymAlerts {
+                id: gym.id,
+                key: gym.key.clone(),
+                name: gym.name.clone(),
+                schedule: gym.schedule(timezone),
+                engine: AlertEngine::new(rules.clone()),
+            })
+            .collect();
         Ok(Self {
-            gym,
-            engine: AlertEngine::new(rules),
-            schedule,
+            gyms,
+            timezone,
             ntfy,
             alert_topic: config.ntfy_topic.clone(),
             control_topic: config.control_topic.clone(),
@@ -78,16 +96,27 @@ impl AlertService {
 
         let mut applied = 0;
         for message in messages {
-            let reply = match ControlCommand::parse(&message.message) {
-                Ok(command) => {
+            let parsed = ControlCommand::parse(&message.message)
+                .and_then(|command| self.targets(&command).map(|gyms| (command, gyms)));
+            let reply = match parsed {
+                Ok((command, gyms)) => {
                     tracing::info!(%command, "applying phone command");
-                    let settings = self.apply(db, command, now).await?;
+                    let mut lines = Vec::with_capacity(gyms.len());
+                    for index in gyms {
+                        let settings = self.apply(db, index, &command, now).await?;
+                        let gym = &self.gyms[index];
+                        lines.push(format!(
+                            "{}: {}",
+                            gym.name,
+                            settings.describe(now, &gym.schedule)
+                        ));
+                    }
                     applied += 1;
-                    format!("Alerts: {}", settings.describe(now, &self.schedule))
+                    lines.join("\n")
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "ignoring invalid phone command");
-                    USAGE.to_string()
+                    self.usage()
                 }
             };
             self.publish(&reply).await;
@@ -98,49 +127,80 @@ impl AlertService {
         Ok(applied)
     }
 
+    /// Indexes of the gyms `command` is about; an unknown key is an error.
+    fn targets(&self, command: &ControlCommand) -> Result<Vec<usize>, AppError> {
+        let (ControlCommand::On { target, .. }
+        | ControlCommand::Off { target }
+        | ControlCommand::Status { target }) = command;
+        match target {
+            Target::All => Ok((0..self.gyms.len()).collect()),
+            Target::Gym(key) => self
+                .gyms
+                .iter()
+                .position(|gym| gym.key == *key)
+                .map(|index| vec![index])
+                .ok_or_else(|| AppError::validation(format!("unknown gym {key}"))),
+        }
+    }
+
+    fn usage(&self) -> String {
+        let keys: Vec<GymKey> = self.gyms.iter().map(|gym| gym.key.clone()).collect();
+        usage(&keys)
+    }
+
     async fn apply(
         &self,
         db: &Database,
-        command: ControlCommand,
+        index: usize,
+        command: &ControlCommand,
         now: DateTime<Utc>,
     ) -> Result<AlertSettings, AppError> {
-        let current = load_settings(db, self.gym).await?;
-        let updated = match command {
+        let gym = &self.gyms[index];
+        let current = load_settings(db, gym.id).await?;
+        let updated = match *command {
             ControlCommand::On {
                 threshold_percent,
                 duration,
+                ..
             } => AlertSettings::armed(
                 threshold_percent.unwrap_or(current.threshold_percent()),
                 duration,
                 now,
-                &self.schedule,
+                &gym.schedule,
                 SettingsSource::Phone,
             )?,
-            ControlCommand::Off => current.disarmed(now, SettingsSource::Phone),
-            ControlCommand::Status => return Ok(current),
+            ControlCommand::Off { .. } => current.disarmed(now, SettingsSource::Phone),
+            ControlCommand::Status { .. } => return Ok(current),
         };
-        db.save_alert_settings(self.gym, &updated)
+        db.save_alert_settings(gym.id, &updated)
             .await
             .map_err(|e| AppError::from_anyhow_sqlx(&e, "save_alert_settings"))?;
         Ok(updated)
     }
 
-    /// Feeds a stored reading to the engine and publishes the alert it
-    /// produces, if any.
+    /// Feeds a stored reading of `gym` to that gym's engine and publishes
+    /// the alert it produces, if any, starting with the gym's name. Readings
+    /// of a gym that is not configured are ignored.
     #[tracing::instrument(skip(self, db))]
     pub async fn process_reading(
         &mut self,
         db: &Database,
+        gym: GymId,
         percentage: f64,
         now: DateTime<Utc>,
     ) -> Result<Option<Alert>, AppError> {
-        let settings = load_settings(db, self.gym).await?;
-        let alert = self
+        let Some(index) = self.gyms.iter().position(|g| g.id == gym) else {
+            return Ok(None);
+        };
+        let settings = load_settings(db, gym).await?;
+        let alerts = &mut self.gyms[index];
+        let alert = alerts
             .engine
-            .observe(percentage, now, &settings, &self.schedule);
+            .observe(percentage, now, &settings, &alerts.schedule);
         if let Some(alert) = alert {
             tracing::info!(percentage, "sending low-occupancy alert");
-            self.publish(&alert.body()).await;
+            let body = format!("{}: {}", self.gyms[index].name, alert.body());
+            self.publish(&body).await;
         }
         Ok(alert)
     }
@@ -149,7 +209,7 @@ impl AlertService {
     /// in the gym's timezone.
     #[tracing::instrument(skip(self))]
     pub async fn publish_health(&self, event: &HealthEvent) {
-        self.publish_titled(HEALTH_TITLE, &event.body(self.schedule.timezone()))
+        self.publish_titled(HEALTH_TITLE, &event.body(self.timezone))
             .await;
     }
 
@@ -157,7 +217,7 @@ impl AlertService {
     /// gym's name so outages at different gyms can be told apart.
     #[tracing::instrument(skip(self, event))]
     pub async fn publish_gym_health(&self, gym_name: &str, event: &HealthEvent) {
-        let body = format!("{gym_name}: {}", event.body(self.schedule.timezone()));
+        let body = format!("{gym_name}: {}", event.body(self.timezone));
         self.publish_titled(HEALTH_TITLE, &body).await;
     }
 

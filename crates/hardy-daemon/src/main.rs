@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use hardy_core::{
-    GymId, RetryPolicy,
+    RetryPolicy,
     alert::AlertService,
     config::AppConfig,
     db::{Database, minute_slot},
@@ -71,14 +71,11 @@ async fn run(config: &AppConfig) -> Result<()> {
             .with_context(|| format!("failed to set up gym {}", gym.key))
         })
         .collect::<Result<Vec<_>>>()?;
-    // Alerts and phone commands cover the primary gym until they learn
-    // about the others.
-    let primary = config.primary_gym()?;
     let alerts = AlertService::new(
-        primary.id,
+        &config.gyms,
+        timezone,
         &config.notifications,
         &config.network,
-        primary.schedule(timezone),
         chrono::Utc::now(),
     )?;
     // Database outages concern every gym; fetch outages are tracked per gym.
@@ -133,14 +130,13 @@ async fn run(config: &AppConfig) -> Result<()> {
     tracing::info!(
         alert_topic = config.notifications.ntfy_topic.is_some(),
         control_topic = config.notifications.control_topic.is_some(),
-        alert_gym = %primary.key,
         "alerts configured"
     );
 
     fetch_loop(
         &worker,
         &mut gyms,
-        (&mut alerts, primary.id),
+        &mut alerts,
         config.refresh.data_fetch_interval_secs,
         shutdown.as_mut(),
     )
@@ -163,7 +159,7 @@ struct Worker<'a> {
 async fn fetch_loop(
     worker: &Worker<'_>,
     gyms: &mut [Gym],
-    (alerts, alert_gym): (&mut AlertService, GymId),
+    alerts: &mut AlertService,
     interval_secs: u64,
     mut shutdown: std::pin::Pin<&mut impl std::future::Future<Output = ()>>,
 ) {
@@ -239,7 +235,7 @@ async fn fetch_loop(
         }
 
         let (outcomes, stop) = run_cycles(worker, open, slot, shutdown.as_mut()).await;
-        let recorded = record_outcomes(gyms, &outcomes, slot, alert_gym);
+        let recorded = record_outcomes(gyms, &outcomes, slot);
         if stop {
             return;
         }
@@ -253,9 +249,9 @@ async fn fetch_loop(
             }
         }
 
-        if let Some(percentage) = recorded.alert_reading {
+        for &(gym, percentage) in &recorded.alert_readings {
             tokio::select! {
-                result = alerts.process_reading(worker.database, percentage, slot) => {
+                result = alerts.process_reading(worker.database, gym, percentage, slot) => {
                     if let Err(e) = result {
                         tracing::warn!(error = %e, "failed to evaluate alert");
                     }
