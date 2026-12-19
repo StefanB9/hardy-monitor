@@ -58,6 +58,7 @@ impl HardyMonitorApp {
         self.gym_name.clone_from(&config.name);
         self.schedule = config.schedule(self.config.schedule.timezone);
         self.data = MonitorState::new(&self.config);
+        self.alerts.switch_gym();
         self.forecasts = forecasts::ForecastsPage::default();
         self.errors.clear_all();
         self.ui.chart_offset = 0;

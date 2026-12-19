@@ -73,9 +73,12 @@ impl HardyMonitorApp {
             .flatten()
         {
             let notifier = self.notifier.clone();
+            // Named like the phone alerts, so popups for different gyms
+            // can be told apart.
+            let body = format!("{}: {}", self.gym_name, alert.body());
             tasks.push(Task::perform(
                 async move {
-                    if let Err(e) = notifier.notify(Alert::TITLE, &alert.body()).await {
+                    if let Err(e) = notifier.notify(Alert::TITLE, &body).await {
                         tracing::warn!(error = %e, "desktop notification failed");
                     }
                 },
