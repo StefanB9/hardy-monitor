@@ -5,10 +5,12 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 
 use super::{Database, HourlyAverage, QuarterHourAverage};
+use crate::gym::GymId;
 
 impl Database {
-    /// Average occupancy per (weekday, hour) slot for records in `[start,
-    /// end)`, with the number of days seen and the spread between them.
+    /// Average occupancy of `gym` per (weekday, hour) slot for records in
+    /// `[start, end)`, with the number of days seen and the spread between
+    /// them.
     ///
     /// Data Repair's artificial opening/closing (`boundary`) rows are
     /// excluded. Slots are wall-clock time in `tz` (weekday 0 = Monday),
@@ -16,9 +18,10 @@ impl Database {
     /// Postgres with the IANA rules, so a slot means the same local hour on
     /// both sides of a DST change and does not depend on the session or host
     /// timezone.
-    #[tracing::instrument(skip_all, fields(db.operation = "get_averages_range", %start, %end, %tz))]
+    #[tracing::instrument(skip_all, fields(db.operation = "get_averages_range", %gym, %start, %end, %tz))]
     pub async fn get_averages_range(
         &self,
+        gym: GymId,
         start: DateTime<Utc>,
         end: DateTime<Utc>,
         tz: Tz,
@@ -42,14 +45,18 @@ impl Database {
                     COUNT(*)::FLOAT8 as day_n
                 FROM (
                     SELECT
-                        (EXTRACT(ISODOW FROM timestamp AT TIME ZONE $3)::INTEGER - 1) as weekday,
-                        EXTRACT(HOUR FROM timestamp AT TIME ZONE $3)::INTEGER as hour,
-                        (timestamp AT TIME ZONE $3)::DATE as local_date,
+                        (EXTRACT(ISODOW FROM local)::INTEGER - 1) as weekday,
+                        EXTRACT(HOUR FROM local)::INTEGER as hour,
+                        local::DATE as local_date,
                         percentage
-                    FROM occupancy_logs
-                    WHERE timestamp >= $1 AND timestamp < $2
-                      -- Repair's 0% opening/closing entries are not observations.
-                      AND source <> 'boundary'
+                    FROM (
+                        -- Converted to gym time once per reading.
+                        SELECT timestamp AT TIME ZONE $3 as local, percentage
+                        FROM occupancy_logs
+                        WHERE gym_id = $4 AND timestamp >= $1 AND timestamp < $2
+                          -- Repair's 0% opening/closing entries are not observations.
+                          AND source <> 'boundary'
+                    ) AS converted
                 ) AS readings
                 GROUP BY weekday, hour, local_date
             ) AS days
@@ -58,7 +65,8 @@ impl Database {
             "#,
             start,
             end,
-            tz.name()
+            tz.name(),
+            gym.get()
         )
         .fetch_all(&self.pool)
         .await
@@ -67,13 +75,15 @@ impl Database {
         Ok(logs)
     }
 
-    /// Average occupancy per (weekday, quarter hour) slot for records in
-    /// `[start, end)`, gym-local in `tz` like [`Self::get_averages_range`].
-    /// Each day's readings are averaged first, so a day with more readings
-    /// does not weigh more, and the spread is the spread between days.
-    #[tracing::instrument(skip_all, fields(db.operation = "get_quarter_hour_averages", %start, %end, %tz))]
+    /// Average occupancy of `gym` per (weekday, quarter hour) slot for
+    /// records in `[start, end)`, gym-local in `tz` like
+    /// [`Self::get_averages_range`]. Each day's readings are averaged first, so
+    /// a day with more readings does not weigh more, and the spread is the
+    /// spread between days.
+    #[tracing::instrument(skip_all, fields(db.operation = "get_quarter_hour_averages", %gym, %start, %end, %tz))]
     pub async fn get_quarter_hour_averages(
         &self,
+        gym: GymId,
         start: DateTime<Utc>,
         end: DateTime<Utc>,
         tz: Tz,
@@ -97,7 +107,7 @@ impl Database {
                 FROM (
                     SELECT timestamp AT TIME ZONE $3 as local, percentage
                     FROM occupancy_logs
-                    WHERE timestamp >= $1 AND timestamp < $2
+                    WHERE gym_id = $4 AND timestamp >= $1 AND timestamp < $2
                       -- Repair's 0% opening/closing entries are not observations.
                       AND source <> 'boundary'
                 ) AS readings
@@ -108,7 +118,8 @@ impl Database {
             "#,
             start,
             end,
-            tz.name()
+            tz.name(),
+            gym.get()
         )
         .fetch_all(&self.pool)
         .await

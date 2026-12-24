@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 
 use super::Database;
+use crate::gym::GymId;
 
 /// One forecast value.
 #[derive(Debug, Clone, PartialEq)]
@@ -23,8 +24,8 @@ pub struct LiveForecast {
 impl Database {
     /// Replaces all stored forecasts with `rows` (a model without a
     /// forecast now has none stored). Returns how many rows were stored.
-    #[tracing::instrument(skip_all, fields(db.operation = "replace_live_forecasts", count = rows.len()))]
-    pub async fn replace_live_forecasts(&self, rows: &[LiveForecast]) -> Result<u64> {
+    #[tracing::instrument(skip_all, fields(db.operation = "replace_live_forecasts", %gym, count = rows.len()))]
+    pub async fn replace_live_forecasts(&self, gym: GymId, rows: &[LiveForecast]) -> Result<u64> {
         let n = rows.len();
         let mut models: Vec<String> = Vec::with_capacity(n);
         let mut targets = Vec::with_capacity(n);
@@ -47,14 +48,14 @@ impl Database {
             .begin()
             .await
             .context("failed to begin transaction")?;
-        sqlx::query!("DELETE FROM live_forecasts")
+        sqlx::query!("DELETE FROM live_forecasts WHERE gym_id = $1", gym.get())
             .execute(&mut *tx)
             .await
             .context("failed to clear old live forecasts")?;
         let result = sqlx::query!(
             r#"
-            INSERT INTO live_forecasts (model, target, made_at, value, low, high, source)
-            SELECT * FROM UNNEST(
+            INSERT INTO live_forecasts (gym_id, model, target, made_at, value, low, high, source)
+            SELECT $8, * FROM UNNEST(
                 $1::text[], $2::timestamptz[], $3::timestamptz[], $4::float8[],
                 $5::float8[], $6::float8[], $7::text[]
             )
@@ -65,7 +66,8 @@ impl Database {
             &values,
             &lows as &[Option<f64>],
             &highs as &[Option<f64>],
-            &sources as &[Option<String>]
+            &sources as &[Option<String>],
+            gym.get()
         )
         .execute(&mut *tx)
         .await
@@ -78,16 +80,17 @@ impl Database {
 
     /// The stored forecasts of `models`, by model and target.
     #[tracing::instrument(skip(self), fields(db.operation = "live_forecasts"))]
-    pub async fn live_forecasts(&self, models: &[String]) -> Result<Vec<LiveForecast>> {
+    pub async fn live_forecasts(&self, gym: GymId, models: &[String]) -> Result<Vec<LiveForecast>> {
         let rows = sqlx::query_as!(
             LiveForecast,
             r#"
             SELECT model, target, made_at, value, low, high, source
             FROM live_forecasts
-            WHERE model = ANY($1::text[])
+            WHERE gym_id = $2 AND model = ANY($1::text[])
             ORDER BY model, target
             "#,
-            models
+            models,
+            gym.get()
         )
         .fetch_all(&self.pool)
         .await

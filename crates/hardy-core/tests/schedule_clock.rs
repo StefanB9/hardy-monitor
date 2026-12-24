@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use hardy_core::{
     Clock, MockClock,
-    config::{ScheduleConfig, ScheduleHours},
+    config::{LocalTime, ScheduleHours},
     schedule::GymSchedule,
 };
 
@@ -15,19 +15,18 @@ fn create_test_schedule(
     weekday_close: u32,
     weekend_open: u32,
     weekend_close: u32,
-) -> GymSchedule {
-    let config = ScheduleConfig {
-        timezone: chrono_tz::Europe::Berlin,
-        weekday: ScheduleHours {
-            open_hour: weekday_open,
-            close_hour: weekday_close,
-        },
-        weekend: ScheduleHours {
-            open_hour: weekend_open,
-            close_hour: weekend_close,
-        },
+) -> Result<GymSchedule> {
+    let hours = |open: u32, close: u32| -> Result<ScheduleHours> {
+        Ok(ScheduleHours::new(
+            LocalTime::new(open, 0)?,
+            LocalTime::new(close, 0)?,
+        )?)
     };
-    GymSchedule::new(&config)
+    Ok(GymSchedule::with_hours(
+        chrono_tz::Europe::Berlin,
+        hours(weekday_open, weekday_close)?,
+        hours(weekend_open, weekend_close)?,
+    ))
 }
 
 #[test]
@@ -38,7 +37,7 @@ fn test_schedule_with_mock_clock() -> Result<()> {
             .single()
             .context("valid UTC timestamp")?,
     );
-    let schedule = create_test_schedule(6, 22, 8, 20);
+    let schedule = create_test_schedule(6, 22, 8, 20)?;
 
     assert!(
         schedule.is_open(&clock.now_utc()),
@@ -57,7 +56,7 @@ fn test_schedule_open_close_transitions() -> Result<()> {
             .single()
             .context("valid UTC timestamp")?,
     );
-    let schedule = create_test_schedule(6, 22, 8, 20);
+    let schedule = create_test_schedule(6, 22, 8, 20)?;
 
     assert!(
         schedule.is_open(&clock.now_utc()),

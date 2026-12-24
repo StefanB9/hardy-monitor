@@ -2,30 +2,32 @@
 
 use hardy_core::{accuracy::summarize, db::SchemaStatus, error::AppError};
 use iced::{Task, window};
-use muda::MenuEvent;
-use tray_icon::TrayIconEvent;
 
-use super::{HardyMonitorApp, Message, ViewMode, loads::ErrorSource};
+use super::{
+    HardyMonitorApp, Message, ViewMode,
+    loads::{ErrorSource, Reload},
+};
 use crate::{
     forecasting::ModelOption,
     time_range::{ChartRange, Step, can_step_back, shift_custom},
+    tray::TrayAction,
     views::schema_notice::SchemaGate,
 };
 
 impl HardyMonitorApp {
     /// Handles one message and returns the follow-up tasks.
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        if message.finishes_load() {
-            self.ui.pending.finish();
-        }
+        let Some(message) = self.accept(message) else {
+            return Task::none();
+        };
         if self.schema != SchemaGate::Ready {
             return self.update_blocked(message);
         }
         match message {
             Message::Tick => {
+                // The chart's "now" marker is drawn per frame, so the cached
+                // chart is only redrawn if its lines changed.
                 self.refresh_forecasts();
-                // The "now" marker moves.
-                self.ui.chart_cache.clear();
                 self.update_tray();
                 Task::none()
             }
@@ -39,7 +41,7 @@ impl HardyMonitorApp {
             }
             Message::FetchTick => {
                 // Settings may change from the phone at any time.
-                Task::batch([self.poll(), self.load_alert_settings()])
+                Task::batch([self.poll(), self.load_alert_settings(), self.poll_gyms()])
             }
             Message::RefreshNow => self.refresh_all(),
             Message::FirstReadingLoaded(result) => {
@@ -69,7 +71,7 @@ impl HardyMonitorApp {
                 self.ui.is_window_visible = false;
                 window::latest().and_then(|id| window::minimize(id, true))
             }
-            Message::TrayCheck => self.handle_tray(),
+            Message::Tray(action) => self.handle_tray(action),
             Message::NotificationThresholdChanged(_)
             | Message::NotificationThresholdReleased
             | Message::NotificationToggled(_)
@@ -103,11 +105,35 @@ impl HardyMonitorApp {
             | Message::ForecastChoiceSelected(_)
             | Message::OverlayAdded(_)
             | Message::OverlayRemoved(_) => self.update_model(message),
+            Message::ForecastsTabSelected(_)
+            | Message::ForecastsPeriodSelected(_)
+            | Message::LeaderboardSourceSelected(_)
+            | Message::ModelPicked(_)
+            | Message::PerformanceDayPicked(_)
+            | Message::PerformanceLoaded(..) => self.update_forecasts(message),
             Message::PlanAveragesLoaded(_)
             | Message::PlanDaySelected(_)
             | Message::PlanLengthSelected(_)
             | Message::PlanRangeChanged(..) => self.update_plan(message),
+            Message::GymSelected(_) | Message::GymsLoaded(_) | Message::GymDaysLoaded(_) => {
+                self.update_gyms(message)
+            }
+            // Unwrapped above.
+            Message::ForGym(..) => Task::none(),
         }
+    }
+
+    /// Counts a finished load and unwraps the message, or drops it if it was
+    /// loaded for a gym that is no longer selected.
+    fn accept(&mut self, message: Message) -> Option<Message> {
+        if message.finishes_load() {
+            self.ui.pending.finish();
+        }
+        if message.is_stale_for(self.gym) {
+            tracing::debug!("dropping a result loaded for another gym");
+            return None;
+        }
+        Some(message.without_gym())
     }
 
     /// The Plan tab: its averages and choices.
@@ -144,8 +170,8 @@ impl HardyMonitorApp {
             self.load_analytics(),
             self.load_insights_data(),
             self.load_plan_averages(),
-            self.load_suite_status(),
-            self.load_published_forecast(),
+            self.load_suite_status(Reload::Always),
+            self.load_published_forecast(Reload::Always),
             self.load_forecast_history(),
             self.load_first_reading(),
             data,
@@ -198,8 +224,13 @@ impl HardyMonitorApp {
                     ViewMode::Data => self.load_data_table(),
                     ViewMode::Insights => self.load_insights_data(),
                     ViewMode::Plan => self.load_plan_averages(),
-                    ViewMode::ModelData => self.load_accuracy(),
-                    ViewMode::Now => Task::none(),
+                    ViewMode::Forecasts => {
+                        Task::batch([self.load_performance(), self.load_accuracy()])
+                    }
+                    ViewMode::Gyms => {
+                        Task::batch([self.load_gyms_overview(), self.load_gym_days()])
+                    }
+                    ViewMode::Maintenance | ViewMode::Now => Task::none(),
                 }
             }
             Message::SwitchAnalyticsRange(range) => {
@@ -268,7 +299,13 @@ impl HardyMonitorApp {
                 self.ui.plan_cache.clear();
                 return Task::none();
             }
-            ViewMode::Week | ViewMode::Insights | ViewMode::ModelData => return Task::none(),
+            ViewMode::Week
+            | ViewMode::Insights
+            | ViewMode::Forecasts
+            | ViewMode::Maintenance
+            | ViewMode::Gyms => {
+                return Task::none();
+            }
         }
         let now = self.clock.now_utc();
         let range = self.ui.chart_range;
@@ -327,13 +364,19 @@ impl HardyMonitorApp {
                 Task::none()
             }
             Message::SuiteStatusLoaded(result) => {
-                if let Some(status) = self.errors.record(ErrorSource::SuiteStatus, result) {
+                if let Some(Some((version, status))) =
+                    self.errors.record(ErrorSource::SuiteStatus, result)
+                {
+                    self.data.suite_version = Some(version);
                     self.data.forecasting.set_status(status);
                 }
                 Task::none()
             }
             Message::PublishedForecastLoaded(result) => {
-                if let Some(forecast) = self.errors.record(ErrorSource::PublishedForecast, result) {
+                if let Some(Some((version, forecast))) =
+                    self.errors.record(ErrorSource::PublishedForecast, result)
+                {
+                    self.data.published_version = Some(version);
                     self.data.forecasting.set_published(forecast);
                     self.refresh_forecasts();
                 }
@@ -384,7 +427,7 @@ impl HardyMonitorApp {
                 self.ui.is_poll_aligned = true;
                 Task::none()
             }
-            Message::TrayCheck => self.handle_tray(),
+            Message::Tray(action) => self.handle_tray(action),
             Message::WindowCloseRequested => {
                 self.ui.is_window_visible = false;
                 window::latest().and_then(|id| window::minimize(id, true))
@@ -393,22 +436,9 @@ impl HardyMonitorApp {
         }
     }
 
-    fn handle_tray(&mut self) -> Task<Message> {
-        let mut should_toggle = false;
-        while let Ok(event) = TrayIconEvent::receiver().try_recv() {
-            if let TrayIconEvent::Click { .. } = event {
-                should_toggle = true;
-            }
-        }
-        while let Ok(event) = MenuEvent::receiver().try_recv() {
-            if event.id.0 == "quit" {
-                std::process::exit(0);
-            } else if event.id.0 == "show" {
-                should_toggle = true;
-            }
-        }
-        if !should_toggle {
-            return Task::none();
+    fn handle_tray(&mut self, action: TrayAction) -> Task<Message> {
+        if action == TrayAction::Quit {
+            std::process::exit(0);
         }
         self.ui.is_window_visible = !self.ui.is_window_visible;
         let target = self.ui.is_window_visible;

@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO forecast_selection (gym_id, bucket, model, run_id, selected_at)\n        SELECT $5, bucket, model, $3, $4 FROM UNNEST($1::int2[], $2::text[]) AS s(bucket, model)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2Array",
+        "TextArray",
+        "Int8",
+        "Timestamptz",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6892bc5ae99e5b79def3ae3f7ceaa282390b3eae2dbdda18cb50505c884010b8"
+}

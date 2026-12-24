@@ -1,9 +1,10 @@
-//! The forecaster: runs the forecasting suite against the shared database,
-//! on a machine strong enough for it. It publishes every model's forecast
-//! every quarter hour while the gym is open, logs the default forecast
-//! every full hour, and refits and benchmarks every model each night.
-//! Once, while no history is stored (or with `--backfill`), it backfills
-//! the default forecast of every past day as it would have been made.
+//! The forecaster: runs the forecasting suite for every configured gym
+//! against the shared database, on a machine strong enough for it. It
+//! publishes every model's forecast every quarter hour while a gym is open,
+//! logs the default forecast every full hour, and refits and benchmarks
+//! every model after each gym's closing, one gym at a time. Once per gym,
+//! while no history is stored (or with `--backfill`), it backfills the
+//! default forecast of every past day as it would have been made.
 //! Readings come from the daemon, which also migrates the database.
 
 #[global_allocator]
@@ -11,6 +12,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod args;
 mod forecasts;
+mod gyms;
 mod lease;
 mod logging;
 mod progress;
@@ -23,12 +25,14 @@ use chrono::Utc;
 use hardy_core::{
     config::AppConfig,
     db::{Database, Migrations, SchemaStatus, minute_slot},
-    schedule::GymSchedule,
 };
 use hardy_ml::{progress::Progress, service::ForecastService};
 use indicatif::MultiProgress;
 
-use crate::progress::Terminal;
+use crate::{
+    gyms::{Forecasters, GymForecaster},
+    progress::{GymProgress, Terminal},
+};
 
 /// How long to wait before checking the schema again while the daemon has
 /// not migrated the database yet.
@@ -75,36 +79,52 @@ async fn run(config: &AppConfig, terminal: &Arc<Terminal>, backfill: bool) -> Re
     let mut keeper = lease::Keeper::new(Utc::now());
     tracing::info!(holder = lease.holder(), "forecaster lease claimed");
 
-    let schedule = GymSchedule::new(&config.schedule);
+    let timezone = config.schedule.timezone;
     let log_hours = u32::try_from(config.ml.prediction_horizon_hours)
         .context("ml.prediction_horizon_hours out of range")?;
-    let progress: Arc<dyn Progress> = terminal.clone();
-    let mut service = ForecastService::new(&config.ml, schedule.clone()).with_progress(progress);
-    terminal.status("loading the stored models…".to_string());
-    if let Err(e) = service.load(&database).await {
-        tracing::warn!(error = %format!("{e:#}"), "could not read the stored forecast models");
+    let mut gyms = Vec::with_capacity(config.gyms.len());
+    for gym in &config.gyms {
+        terminal.status(format!("loading the stored models of {}…", gym.name));
+        let schedule = gym.schedule(timezone);
+        let progress: Arc<dyn Progress> = Arc::new(GymProgress::new(&gym.name, terminal.clone()));
+        let mut service =
+            ForecastService::new(&config.ml, gym.id, schedule.clone()).with_progress(progress);
+        if let Err(e) = service.load(&database).await {
+            tracing::warn!(
+                gym = %gym.key,
+                error = %format!("{e:#}"),
+                "could not read the stored forecast models"
+            );
+        }
+        gyms.push(GymForecaster::new(
+            gym.key.clone(),
+            gym.name.clone(),
+            schedule,
+            service,
+        ));
     }
-    tracing::info!("forecaster started");
+    let mut forecasters = Forecasters::new(gyms);
+    tracing::info!(gyms = config.gyms.len(), "forecaster started");
 
     // Fresh forecasts at once rather than at the next quarter hour.
     terminal.status("publishing forecasts…".to_string());
-    publish(
-        &database,
-        &mut service,
-        &schedule,
-        minute_slot(Utc::now()),
-        log_hours,
-        true,
-    )
-    .await;
-    match database.has_forecast_history().await {
-        Ok(stored) if backfill || !stored => service.start_backfill(&database, Utc::now()),
-        Ok(_) => {}
-        Err(e) => tracing::warn!(error = %format!("{e:#}"), "could not check the forecast history"),
+    forecasters
+        .publish(&database, minute_slot(Utc::now()), log_hours, true)
+        .await;
+    for gym in &config.gyms {
+        match database.has_forecast_history(gym.id).await {
+            Ok(stored) if backfill || !stored => forecasters.queue_backfill(gym.id),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(
+                gym = %gym.key,
+                error = %format!("{e:#}"),
+                "could not check the forecast history"
+            ),
+        }
     }
     loop {
         // After the tick, so a run that just started shows at once.
-        terminal.status(status::line(&service, &schedule, Utc::now()));
+        terminal.status(status::line(&forecasters, timezone, Utc::now()));
         tokio::select! {
             () = sleep_until_next_minute() => {}
             () = &mut shutdown => break,
@@ -118,23 +138,14 @@ async fn run(config: &AppConfig, terminal: &Arc<Terminal>, backfill: bool) -> Re
             // be running; stopping keeps them from both publishing.
             bail!("stopping: {}", lost.reason());
         }
-        let busy = |s: &ForecastService| s.is_running() || s.is_backfilling();
-        let was_busy = busy(&service);
-        if let Err(e) = service.tick(&database, now).await {
-            tracing::warn!(error = %format!("{e:#}"), "forecast run failed");
-        }
-        if was_busy && !busy(&service) {
+        let was_busy = forecasters.activity().is_some();
+        forecasters.tick(&database, now).await;
+        if was_busy && forecasters.activity().is_none() {
             terminal.clear_run();
         }
-        publish(
-            &database,
-            &mut service,
-            &schedule,
-            minute_slot(now),
-            log_hours,
-            false,
-        )
-        .await;
+        forecasters
+            .publish(&database, minute_slot(now), log_hours, false)
+            .await;
     }
     tracing::info!("forecaster stopped");
     if let Err(e) = database.release_forecaster_lease(lease).await {
@@ -142,25 +153,6 @@ async fn run(config: &AppConfig, terminal: &Arc<Terminal>, backfill: bool) -> Re
     }
     database.close().await;
     Ok(())
-}
-
-/// Publishes forecasts at a quarter hour while the gym is open (or always
-/// with `force`). Failures are logged only.
-async fn publish(
-    database: &Database,
-    service: &mut ForecastService,
-    schedule: &GymSchedule,
-    slot: chrono::DateTime<Utc>,
-    log_hours: u32,
-    force: bool,
-) {
-    if !force && !forecasts::should_publish(schedule, slot) {
-        return;
-    }
-    match forecasts::publish(database, service, slot, log_hours).await {
-        Ok(logged) => tracing::debug!(%slot, logged, "published forecasts"),
-        Err(e) => tracing::warn!(error = %format!("{e:#}"), "failed to publish forecasts"),
-    }
 }
 
 /// Waits until the database schema matches this build; `false` if

@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, NaiveDate, Utc};
 
 use super::Database;
+use crate::gym::GymId;
 
 /// One model's part in a benchmark run.
 #[derive(Debug, Clone, PartialEq)]
@@ -53,25 +54,148 @@ fn int(value: u32, what: &str) -> Result<i32> {
     i32::try_from(value).with_context(|| format!("{what} out of range"))
 }
 
-fn count(value: i32, what: &str) -> Result<u32> {
+pub(super) fn count(value: i32, what: &str) -> Result<u32> {
     u32::try_from(value).with_context(|| format!("negative {what}"))
 }
 
+/// Stores each model's benchmark row of run `id`.
+async fn insert_models(
+    conn: &mut sqlx::PgConnection,
+    id: i64,
+    models: &[BenchmarkModel],
+) -> Result<()> {
+    let model_origins = models
+        .iter()
+        .map(|m| int(m.origins, "origins"))
+        .collect::<Result<Vec<_>>>()?;
+    let model_fitted_days = models
+        .iter()
+        .map(|m| int(m.fitted_days, "fitted days"))
+        .collect::<Result<Vec<_>>>()?;
+    sqlx::query!(
+        r#"
+        INSERT INTO benchmark_models (run_id, model, origins, fitted_days, eligible, failure)
+        SELECT $1, * FROM UNNEST($2::text[], $3::int4[], $4::int4[], $5::bool[], $6::text[])
+        "#,
+        id,
+        &models.iter().map(|m| m.model.clone()).collect::<Vec<_>>(),
+        &model_origins,
+        &model_fitted_days,
+        &models.iter().map(|m| m.eligible).collect::<Vec<_>>(),
+        &models.iter().map(|m| m.failure.clone()).collect::<Vec<_>>() as &[Option<String>]
+    )
+    .execute(&mut *conn)
+    .await
+    .context("failed to store the models' benchmark")?;
+    Ok(())
+}
+
+/// Stores each model's scores per horizon bucket of run `id`.
+async fn insert_scores(
+    conn: &mut sqlx::PgConnection,
+    id: i64,
+    scores: &[BenchmarkScore],
+) -> Result<()> {
+    let score_errors = scores
+        .iter()
+        .map(|s| int(s.errors, "errors"))
+        .collect::<Result<Vec<_>>>()?;
+    sqlx::query!(
+        r#"
+        INSERT INTO benchmark_scores
+            (run_id, model, bucket, mae, rmse, mase, coverage, pinball, errors,
+             interval_low, interval_high)
+        SELECT $1, * FROM UNNEST(
+            $2::text[], $3::int2[], $4::float8[], $5::float8[], $6::float8[], $7::float8[],
+            $8::float8[], $9::int4[], $10::float8[], $11::float8[]
+        )
+        "#,
+        id,
+        &scores.iter().map(|s| s.model.clone()).collect::<Vec<_>>(),
+        &scores.iter().map(|s| s.bucket).collect::<Vec<_>>(),
+        &scores.iter().map(|s| s.mae).collect::<Vec<_>>(),
+        &scores.iter().map(|s| s.rmse).collect::<Vec<_>>(),
+        &scores.iter().map(|s| s.mase).collect::<Vec<_>>() as &[Option<f64>],
+        &scores.iter().map(|s| s.coverage).collect::<Vec<_>>() as &[Option<f64>],
+        &scores.iter().map(|s| s.pinball).collect::<Vec<_>>() as &[Option<f64>],
+        &score_errors,
+        &scores
+            .iter()
+            .map(|s| s.interval.map(|(low, _)| low))
+            .collect::<Vec<_>>() as &[Option<f64>],
+        &scores
+            .iter()
+            .map(|s| s.interval.map(|(_, high)| high))
+            .collect::<Vec<_>>() as &[Option<f64>]
+    )
+    .execute(&mut *conn)
+    .await
+    .context("failed to store the benchmark scores")?;
+    Ok(())
+}
+
+/// Replaces the selection with `selection`, made from run `id`, and keeps
+/// it with the run.
+async fn replace_selection(
+    conn: &mut sqlx::PgConnection,
+    gym: GymId,
+    id: i64,
+    selection: &[(i16, String)],
+    selected_at: DateTime<Utc>,
+) -> Result<()> {
+    let buckets: Vec<i16> = selection.iter().map(|(bucket, _)| *bucket).collect();
+    let models: Vec<String> = selection.iter().map(|(_, model)| model.clone()).collect();
+    sqlx::query!(
+        "DELETE FROM forecast_selection WHERE gym_id = $1",
+        gym.get()
+    )
+    .execute(&mut *conn)
+    .await
+    .context("failed to clear the selection")?;
+    sqlx::query!(
+        r#"
+        INSERT INTO forecast_selection (gym_id, bucket, model, run_id, selected_at)
+        SELECT $5, bucket, model, $3, $4 FROM UNNEST($1::int2[], $2::text[]) AS s(bucket, model)
+        "#,
+        &buckets,
+        &models,
+        id,
+        selected_at,
+        gym.get()
+    )
+    .execute(&mut *conn)
+    .await
+    .context("failed to store the selection")?;
+    sqlx::query!(
+        r#"
+        INSERT INTO benchmark_selection (run_id, bucket, model)
+        SELECT $3, bucket, model FROM UNNEST($1::int2[], $2::text[]) AS s(bucket, model)
+        "#,
+        &buckets,
+        &models,
+        id
+    )
+    .execute(&mut *conn)
+    .await
+    .context("failed to keep the selection with its run")?;
+    Ok(())
+}
+
 impl Database {
-    /// Stores a run and the selection made from it, then deletes all but
-    /// the newest `keep` runs, in one transaction. Returns the run's id.
+    /// Stores a run and the selection made from it, in one transaction.
+    /// Every run is kept, for the benchmark history. Returns the run's id.
     #[tracing::instrument(skip_all, fields(
         db.operation = "save_benchmark",
+        %gym,
         models = run.models.len(),
         scores = run.scores.len(),
     ))]
     pub async fn save_benchmark(
         &self,
+        gym: GymId,
         run: &BenchmarkRun,
         selection: &[(i16, String)],
-        keep: usize,
     ) -> Result<i64> {
-        let keep = i64::try_from(keep).context("keep count out of range")?;
         let mut tx = self
             .pool
             .begin()
@@ -79,8 +203,9 @@ impl Database {
             .context("failed to begin transaction")?;
         let id = sqlx::query_scalar!(
             r#"
-            INSERT INTO benchmark_runs (started_at, finished_at, first_day, last_day, days, origins)
-            VALUES ($1, $2, $3, $4, $5, $6)
+            INSERT INTO benchmark_runs
+                (gym_id, started_at, finished_at, first_day, last_day, days, origins)
+            VALUES ($7, $1, $2, $3, $4, $5, $6)
             RETURNING id
             "#,
             run.started_at,
@@ -88,98 +213,35 @@ impl Database {
             run.first_day,
             run.last_day,
             int(run.days, "days")?,
-            int(run.origins, "origins")?
+            int(run.origins, "origins")?,
+            gym.get()
         )
         .fetch_one(&mut *tx)
         .await
         .context("failed to store benchmark run")?;
 
-        for m in &run.models {
-            sqlx::query!(
-                r#"
-                INSERT INTO benchmark_models (run_id, model, origins, fitted_days, eligible, failure)
-                VALUES ($1, $2, $3, $4, $5, $6)
-                "#,
-                id,
-                m.model,
-                int(m.origins, "origins")?,
-                int(m.fitted_days, "fitted days")?,
-                m.eligible,
-                m.failure
-            )
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("failed to store benchmark of {}", m.model))?;
-        }
-        for s in &run.scores {
-            sqlx::query!(
-                r#"
-                INSERT INTO benchmark_scores
-                    (run_id, model, bucket, mae, rmse, mase, coverage, pinball, errors,
-                     interval_low, interval_high)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-                "#,
-                id,
-                s.model,
-                s.bucket,
-                s.mae,
-                s.rmse,
-                s.mase,
-                s.coverage,
-                s.pinball,
-                int(s.errors, "errors")?,
-                s.interval.map(|(low, _)| low),
-                s.interval.map(|(_, high)| high)
-            )
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("failed to store score of {}", s.model))?;
-        }
+        // One statement per table (UNNEST) instead of one per row: the
+        // database may be a network round trip away.
+        insert_models(&mut tx, id, &run.models).await?;
+        insert_scores(&mut tx, id, &run.scores).await?;
+        replace_selection(&mut tx, gym, id, selection, run.finished_at).await?;
 
-        sqlx::query!("DELETE FROM forecast_selection")
-            .execute(&mut *tx)
-            .await
-            .context("failed to clear the selection")?;
-        for (bucket, model) in selection {
-            sqlx::query!(
-                r#"
-                INSERT INTO forecast_selection (bucket, model, run_id, selected_at)
-                VALUES ($1, $2, $3, $4)
-                "#,
-                bucket,
-                model,
-                id,
-                run.finished_at
-            )
-            .execute(&mut *tx)
-            .await
-            .context("failed to store the selection")?;
-        }
-
-        sqlx::query!(
-            r#"
-            DELETE FROM benchmark_runs
-            WHERE id NOT IN (SELECT id FROM benchmark_runs ORDER BY id DESC LIMIT $1)
-            "#,
-            keep
-        )
-        .execute(&mut *tx)
-        .await
-        .context("failed to prune old benchmark runs")?;
         tx.commit().await.context("failed to commit benchmark")?;
         Ok(id)
     }
 
     /// The newest benchmark run with its results.
     #[tracing::instrument(skip(self), fields(db.operation = "latest_benchmark"))]
-    pub async fn latest_benchmark(&self) -> Result<Option<BenchmarkRun>> {
+    pub async fn latest_benchmark(&self, gym: GymId) -> Result<Option<BenchmarkRun>> {
         let Some(run) = sqlx::query!(
             r#"
             SELECT id, started_at, finished_at, first_day, last_day, days, origins
             FROM benchmark_runs
+            WHERE gym_id = $1
             ORDER BY id DESC
             LIMIT 1
-            "#
+            "#,
+            gym.get()
         )
         .fetch_optional(&self.pool)
         .await
@@ -256,11 +318,14 @@ impl Database {
 
     /// The selected model per horizon bucket, by bucket.
     #[tracing::instrument(skip(self), fields(db.operation = "forecast_selection"))]
-    pub async fn forecast_selection(&self) -> Result<Vec<(i16, String)>> {
-        let rows = sqlx::query!("SELECT bucket, model FROM forecast_selection ORDER BY bucket")
-            .fetch_all(&self.pool)
-            .await
-            .context("failed to load the forecast selection")?;
+    pub async fn forecast_selection(&self, gym: GymId) -> Result<Vec<(i16, String)>> {
+        let rows = sqlx::query!(
+            "SELECT bucket, model FROM forecast_selection WHERE gym_id = $1 ORDER BY bucket",
+            gym.get()
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("failed to load the forecast selection")?;
         Ok(rows.into_iter().map(|r| (r.bucket, r.model)).collect())
     }
 }

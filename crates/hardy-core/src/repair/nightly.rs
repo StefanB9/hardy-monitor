@@ -8,6 +8,7 @@ use chrono::{DateTime, Days, NaiveDate, TimeDelta, Utc};
 use super::{DataRepairer, RepairSummary};
 use crate::{
     db::{Database, RepairState},
+    gym::GymId,
     schedule::GymSchedule,
 };
 
@@ -51,20 +52,84 @@ pub fn repair_due(
 /// Repairs the due days, if any, oldest first, saving progress after each
 /// day. Running out of `budget` counts as a failed attempt, so the usual
 /// retry delay applies. Returns the repaired range and what was changed.
-#[tracing::instrument(skip(db, schedule))]
+#[tracing::instrument(skip(db, schedule), fields(%gym))]
 pub async fn run_nightly_repair(
     db: &Database,
+    gym: GymId,
     schedule: &GymSchedule,
     now: DateTime<Utc>,
     budget: Duration,
 ) -> Result<Option<((NaiveDate, NaiveDate), RepairSummary)>> {
-    let state = db.get_repair_state().await?;
-    let Some((first, last)) = repair_due(now, schedule, &state) else {
+    let state = db.get_repair_state(gym).await?;
+    repair_if_due(db, gym, schedule, now, budget, &state).await
+}
+
+/// One gym's nightly repair for a long-running caller: it remembers the
+/// repair state between calls, so the state is read from the database only
+/// when the remembered one says a repair is due (or nothing is remembered).
+#[derive(Debug)]
+pub struct NightlyRepair {
+    gym: GymId,
+    state: Option<RepairState>,
+}
+
+impl NightlyRepair {
+    /// The nightly repair of `gym`, with nothing remembered yet.
+    pub fn new(gym: GymId) -> Self {
+        Self { gym, state: None }
+    }
+
+    /// The gym this repair is for.
+    pub fn gym(&self) -> GymId {
+        self.gym
+    }
+
+    /// [`run_nightly_repair`], skipping the database while the remembered
+    /// state says nothing is due. Another process can only move the state
+    /// on (repaired days, failed attempts), so a remembered "nothing due"
+    /// stays true until the next closing or retry time.
+    #[tracing::instrument(skip_all, fields(gym = %self.gym, %now))]
+    pub async fn run(
+        &mut self,
+        db: &Database,
+        schedule: &GymSchedule,
+        now: DateTime<Utc>,
+        budget: Duration,
+    ) -> Result<Option<((NaiveDate, NaiveDate), RepairSummary)>> {
+        if let Some(state) = &self.state
+            && repair_due(now, schedule, state).is_none()
+        {
+            return Ok(None);
+        }
+        // Forgotten first: dropped mid-repair (shutdown) or failing, the
+        // next call reads the state again.
+        self.state = None;
+        let state = db.get_repair_state(self.gym).await?;
+        let outcome = repair_if_due(db, self.gym, schedule, now, budget, &state).await;
+        self.state = if matches!(outcome, Ok(None)) {
+            Some(state)
+        } else {
+            db.get_repair_state(self.gym).await.ok()
+        };
+        outcome
+    }
+}
+
+/// Repairs the days `state` says are due, if any.
+async fn repair_if_due(
+    db: &Database,
+    gym: GymId,
+    schedule: &GymSchedule,
+    now: DateTime<Utc>,
+    budget: Duration,
+    state: &RepairState,
+) -> Result<Option<((NaiveDate, NaiveDate), RepairSummary)>> {
+    let Some((first, last)) = repair_due(now, schedule, state) else {
         return Ok(None);
     };
-    tracing::info!(%first, %last, "running nightly data repair");
+    tracing::info!(%gym, %first, %last, "running nightly data repair");
 
-    let repairer = DataRepairer::new(Arc::new(db.clone()), schedule.clone());
+    let repairer = DataRepairer::new(Arc::new(db.clone()), gym, schedule.clone());
     // SAFETY: each repair step commits on its own and repairing a day again
     // is harmless, so stopping mid-day at the deadline leaves at worst a
     // partly repaired day, which the next run repairs again.
@@ -72,7 +137,7 @@ pub async fn run_nightly_repair(
         first,
         last,
         |day| repairer.repair_date_range(day, day, now, None),
-        |day| db.record_repair_success(day, now),
+        |day| db.record_repair_success(gym, day, now),
     );
     let outcome = match tokio::time::timeout(budget, run).await {
         Ok(result) => result,
@@ -81,7 +146,8 @@ pub async fn run_nightly_repair(
     match outcome {
         Ok(summary) => Ok(Some(((first, last), summary))),
         Err(e) => {
-            db.record_repair_failure(now, &format!("{e:#}")).await?;
+            db.record_repair_failure(gym, now, &format!("{e:#}"))
+                .await?;
             Err(e).with_context(|| format!("nightly repair of {first}..={last} failed"))
         }
     }

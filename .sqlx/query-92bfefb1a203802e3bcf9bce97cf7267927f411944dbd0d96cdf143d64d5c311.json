@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO forecast_log\n                (gym_id, made_at, target, horizon_hours, model, predicted, low, high, baseline)\n            SELECT $9, * FROM UNNEST(\n                $1::timestamptz[], $2::timestamptz[], $3::int2[], $4::text[],\n                $5::float8[], $6::float8[], $7::float8[], $8::float8[]\n            )\n            ON CONFLICT (gym_id, made_at, horizon_hours) DO NOTHING\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TimestamptzArray",
+        "TimestamptzArray",
+        "Int2Array",
+        "TextArray",
+        "Float8Array",
+        "Float8Array",
+        "Float8Array",
+        "Float8Array",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "92bfefb1a203802e3bcf9bce97cf7267927f411944dbd0d96cdf143d64d5c311"
+}

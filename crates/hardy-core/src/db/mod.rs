@@ -13,24 +13,31 @@ use crate::{config::DatabaseConfig, error::AppError};
 mod alert_settings;
 mod averages;
 mod benchmark;
+mod benchmark_history;
 mod export;
 mod forecast_history;
 mod forecast_log;
+mod gyms;
 mod live_forecasts;
 mod ml;
+mod model_log;
 mod readings;
 mod repair_state;
 mod schema;
 mod suite;
+mod versions;
 
 pub use benchmark::{BenchmarkModel, BenchmarkRun, BenchmarkScore};
-pub use forecast_history::ForecastHistoryEntry;
+pub use benchmark_history::BenchmarkNight;
+pub use forecast_history::{ForecastHistoryEntry, ScoredForecast};
 pub use forecast_log::{ForecastLogEntry, HorizonAccuracy};
 pub use live_forecasts::LiveForecast;
 pub use ml::{ForecasterLease, MlState};
+pub use model_log::{LoggedOutcome, ModelErrors, ModelForecast};
 pub use repair_state::RepairState;
 pub use schema::{Migrations, SchemaStatus, app_schema_version};
 pub use suite::{FitStatus, ModelRecord, ModelUpdate};
+pub use versions::{LiveForecastsVersion, SuiteVersion};
 
 /// Where a stored value came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, sqlx::Type)]

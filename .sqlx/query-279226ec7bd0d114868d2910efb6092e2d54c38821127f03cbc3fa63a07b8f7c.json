@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO alert_settings (gym_id, enabled, threshold_percent, updated_by)\n            SELECT id, false, 30, 'migration' FROM UNNEST($1::int2[]) AS g(id)\n            ON CONFLICT (gym_id) DO NOTHING\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "279226ec7bd0d114868d2910efb6092e2d54c38821127f03cbc3fa63a07b8f7c"
+}

@@ -13,9 +13,6 @@ acquire_timeout_secs = 10
 # database cannot stall the daemon or the GUI.
 statement_timeout_secs = 60
 
-[gym]
-api_url = "https://portal.aidoo-online.de/workload?mandant=202300180_fuerstenfeldbruck&stud_nr=3&jsonResponse=1"
-
 [network]
 request_timeout_secs = 30
 connect_timeout_secs = 10
@@ -29,7 +26,6 @@ sidebar_width = 250.0
 [refresh]
 ui_interval_secs = 30
 data_fetch_interval_secs = 60
-tray_poll_interval_ms = 50
 
 [notifications]
 # Low-occupancy alerts are sent by the daemon. Turn them on/off and set the
@@ -46,10 +42,11 @@ ntfy_server = "https://ntfy.sh"
 # the environment, never here.
 #
 # Topic the daemon reads commands from (must differ from ntfy_topic). Send:
-#   on            arm until closing at the current threshold
-#   on 25 2h      arm below 25% for 2 hours (1-12h), or "always"/"closing"
-#   off           disarm
-#   status        reply with the current state
+# (<gym> is a key from [[gyms]], e.g. ffb, or "all" for every gym)
+#   on <gym>          arm until the gym closes, at its current threshold
+#   on <gym> 25 2h    arm below 25% for 2 hours (1-12h), or "always"/"closing"
+#   off <gym>         disarm
+#   status [<gym>]    reply with the state; every gym when none is named
 # control_topic = "pick-a-random-name"
 # Minimum seconds between consecutive alerts
 cooldown_secs = 300
@@ -75,10 +72,55 @@ high_occupancy_percent = 60.0
 # (desktop, Docker/UTC server, ...).
 timezone = "Europe/Berlin"
 
-[schedule.weekday]
-open_hour = 6
-close_hour = 23
+# The gyms to follow. Listing any [[gyms]] replaces the whole default list.
+#   id      the endpoint's stud_nr (the API reports it back as "gym")
+#   key     short name for phone commands: lowercase letters and digits
+#   hours   gym-local "HH:MM"; "24:00" closes at midnight, "00:00"–"24:00"
+#           never closes. Holidays use the weekend hours.
+[[gyms]]
+id = 1
+key = "greifenberg"
+name = "Greifenberg"
+api_url = "https://portal.aidoo-online.de/workload?mandant=202300178_greifenberg&stud_nr=1&jsonResponse=1"
+weekday = { open = "06:30", close = "23:00" }
+weekend = { open = "09:00", close = "21:00" }
 
-[schedule.weekend]
-open_hour = 9
-close_hour = 21
+[[gyms]]
+id = 2
+key = "landsberg"
+name = "Landsberg"
+api_url = "https://portal.aidoo-online.de/workload?mandant=202300182_landsberg&stud_nr=2&jsonResponse=1"
+weekday = { open = "06:00", close = "23:00" }
+weekend = { open = "09:00", close = "21:00" }
+
+[[gyms]]
+id = 3
+key = "ffb"
+name = "Fürstenfeldbruck"
+api_url = "https://portal.aidoo-online.de/workload?mandant=202300180_fuerstenfeldbruck&stud_nr=3&jsonResponse=1"
+weekday = { open = "06:00", close = "23:00" }
+weekend = { open = "09:00", close = "21:00" }
+
+[[gyms]]
+id = 4
+key = "gauting"
+name = "Gauting"
+api_url = "https://portal.aidoo-online.de/workload?mandant=202300183_gauting&stud_nr=4&jsonResponse=1"
+weekday = { open = "06:00", close = "22:30" }
+weekend = { open = "06:00", close = "21:00" }
+
+[[gyms]]
+id = 5
+key = "thegym"
+name = "FFB \"The Gym\""
+api_url = "https://portal.aidoo-online.de/workload?mandant=202300181_thegym&stud_nr=5&jsonResponse=1"
+weekday = { open = "00:00", close = "24:00" }
+weekend = { open = "00:00", close = "24:00" }
+
+[[gyms]]
+id = 6
+key = "germering"
+name = "Germering"
+api_url = "https://portal.aidoo-online.de/workload?mandant=202400017_germering&stud_nr=6&jsonResponse=1"
+weekday = { open = "06:00", close = "24:00" }
+weekend = { open = "06:00", close = "24:00" }

@@ -4,11 +4,15 @@
 #![allow(clippy::float_cmp)]
 
 use anyhow::{Context, Result};
-use hardy_core::{api::GymApiClient, config::NetworkConfig};
+use hardy_core::{GymId, api::GymApiClient, config::NetworkConfig};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{method, path},
 };
+
+fn gym(id: i16) -> Result<GymId> {
+    GymId::new(id).context("valid gym id")
+}
 
 #[tokio::test]
 async fn test_fetch_occupancy_server_error() -> Result<()> {
@@ -25,7 +29,7 @@ async fn test_fetch_occupancy_server_error() -> Result<()> {
         connect_timeout_secs: 5,
     };
 
-    let client = GymApiClient::new(mock_server.uri(), &config)?;
+    let client = GymApiClient::new(gym(1)?, mock_server.uri(), &config)?;
     let result = client.fetch_occupancy().await;
 
     assert!(result.is_err(), "Should fail on 500 error");
@@ -52,7 +56,7 @@ async fn test_fetch_occupancy_not_found() -> Result<()> {
         connect_timeout_secs: 5,
     };
 
-    let client = GymApiClient::new(mock_server.uri(), &config)?;
+    let client = GymApiClient::new(gym(1)?, mock_server.uri(), &config)?;
     let result = client.fetch_occupancy().await;
 
     assert!(result.is_err(), "Should fail on 404 error");
@@ -74,7 +78,7 @@ async fn test_fetch_occupancy_invalid_json() -> Result<()> {
         connect_timeout_secs: 5,
     };
 
-    let client = GymApiClient::new(mock_server.uri(), &config)?;
+    let client = GymApiClient::new(gym(1)?, mock_server.uri(), &config)?;
     let result = client.fetch_occupancy().await;
 
     assert!(result.is_err(), "Should fail on invalid JSON");
@@ -101,7 +105,7 @@ async fn test_fetch_occupancy_missing_fields() -> Result<()> {
         connect_timeout_secs: 5,
     };
 
-    let client = GymApiClient::new(mock_server.uri(), &config)?;
+    let client = GymApiClient::new(gym(1)?, mock_server.uri(), &config)?;
     let result = client.fetch_occupancy().await;
 
     assert!(result.is_err(), "Should fail on missing fields");
@@ -127,7 +131,7 @@ async fn test_fetch_occupancy_timeout() -> Result<()> {
         connect_timeout_secs: 1,
     };
 
-    let client = GymApiClient::new(mock_server.uri(), &config)?;
+    let client = GymApiClient::new(gym(1)?, mock_server.uri(), &config)?;
     let result = client.fetch_occupancy().await;
 
     assert!(result.is_err(), "Should timeout");
@@ -156,7 +160,7 @@ async fn test_fetch_occupancy_very_large_percentage_rejected() -> Result<()> {
         connect_timeout_secs: 5,
     };
 
-    let client = GymApiClient::new(mock_server.uri(), &config)?;
+    let client = GymApiClient::new(gym(1)?, mock_server.uri(), &config)?;
     let response = client.fetch_occupancy().await?;
 
     assert!(
@@ -188,7 +192,7 @@ async fn test_fetch_occupancy_negative_percentage_rejected() -> Result<()> {
         connect_timeout_secs: 5,
     };
 
-    let client = GymApiClient::new(mock_server.uri(), &config)?;
+    let client = GymApiClient::new(gym(1)?, mock_server.uri(), &config)?;
     let response = client.fetch_occupancy().await?;
 
     assert!(
@@ -220,7 +224,7 @@ async fn test_fetch_occupancy_whitespace_numval_fails() -> Result<()> {
         connect_timeout_secs: 5,
     };
 
-    let client = GymApiClient::new(mock_server.uri(), &config)?;
+    let client = GymApiClient::new(gym(1)?, mock_server.uri(), &config)?;
     let response = client.fetch_occupancy().await?;
 
     let result = response.occupancy_percentage();
@@ -246,7 +250,7 @@ async fn test_fetch_occupancy_rate_limited() -> Result<()> {
         connect_timeout_secs: 5,
     };
 
-    let client = GymApiClient::new(mock_server.uri(), &config)?;
+    let client = GymApiClient::new(gym(1)?, mock_server.uri(), &config)?;
     let result = client.fetch_occupancy().await;
 
     assert!(result.is_err(), "Should fail on 429 rate limit");
@@ -255,5 +259,35 @@ async fn test_fetch_occupancy_rate_limited() -> Result<()> {
         err.to_string().contains("429"),
         "Error should mention 429 status"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fetch_occupancy_rejects_another_gyms_reading() -> Result<()> {
+    let mock_server = MockServer::start().await;
+    // Asked for gym 1 (Greifenberg), answered for gym 2 (Landsberg): storing
+    // it would file Landsberg's occupancy under Greifenberg.
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"gym":2,"name":"HARDY´S LANDSBERG","workload":"24,58 %","numval":"24.58"}"#,
+        ))
+        .mount(&mock_server)
+        .await;
+    let config = NetworkConfig {
+        request_timeout_secs: 10,
+        connect_timeout_secs: 5,
+    };
+    let client = GymApiClient::new(gym(1)?, mock_server.uri(), &config)?;
+
+    let Err(error) = client.fetch_occupancy().await else {
+        anyhow::bail!("a reading of another gym must be rejected");
+    };
+    assert!(
+        matches!(error, hardy_core::AppError::Validation(_)),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("gym 2"), "{error}");
+    assert!(!error.is_retryable());
     Ok(())
 }

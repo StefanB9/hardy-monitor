@@ -41,7 +41,7 @@ impl WeekGrid {
     /// Places hourly averages on the grid; hours outside opening times are
     /// closed.
     pub fn new(data: &[HourlyAverage], schedule: &GymSchedule) -> Self {
-        let mut values = [[None; 24]; 7];
+        let mut values: [[Option<CellValue>; 24]; 7] = [[None; 24]; 7];
         for avg in data {
             if let (Ok(day), Ok(hour)) = (usize::try_from(avg.weekday), usize::try_from(avg.hour))
                 && day < 7
@@ -55,13 +55,21 @@ impl WeekGrid {
                 });
             }
         }
+        Self::from_values(values, schedule)
+    }
+
+    /// A grid of any per-hour values (e.g. forecast errors), with the
+    /// regular opening hours of each weekday.
+    pub fn from_values(values: [[Option<CellValue>; 24]; 7], schedule: &GymSchedule) -> Self {
         // SAFETY: 2024-07-01 is a Monday and that week has no Bavarian
         // holiday, so each date shows the regular hours of its weekday.
         let open = std::array::from_fn(|day| {
             NaiveDate::from_ymd_opt(2024, 7, 1)
                 .and_then(|monday| monday.checked_add_days(chrono::Days::new(day as u64)))
                 .map_or(0..0, |date| {
-                    schedule.get_open_hour(date)..schedule.get_close_hour(date)
+                    // An hour is shown when the gym is open for any of it.
+                    let hours = schedule.hours_on(date);
+                    hours.open().hour()..hours.close().minutes().div_ceil(60)
                 })
         });
         Self { values, open }
@@ -113,7 +121,24 @@ impl WeekGrid {
 
 #[cfg(test)]
 mod tests {
+    use hardy_core::config::ScheduleHours;
+
     use super::*;
+
+    #[test]
+    fn test_from_values_keeps_the_cells_and_opening_hours() {
+        let mut values = [[None; 24]; 7];
+        let cell = CellValue {
+            value: 3.5,
+            days: 12,
+            spread: -0.4,
+        };
+        values[2][10] = Some(cell);
+        let grid = WeekGrid::from_values(values, &GymSchedule::default());
+        assert_eq!(grid.cell(2, 10), Cell::Value(cell));
+        assert_eq!(grid.cell(2, 11), Cell::NoData);
+        assert_eq!(grid.hour_span(), WeekGrid::default().hour_span());
+    }
 
     fn avg(weekday: i32, hour: i32, value: f64) -> HourlyAverage {
         HourlyAverage {
@@ -143,6 +168,27 @@ mod tests {
         // Saturday 07:00 is before weekend opening: closed despite a value.
         assert_eq!(grid.cell(5, 7), Cell::Closed);
         assert_eq!(grid.cell(0, 3), Cell::Closed);
+    }
+
+    #[test]
+    fn test_week_grid_shows_hours_open_for_part_of_the_hour() -> anyhow::Result<()> {
+        // Greifenberg-like weekdays 06:30–22:30; weekends open until midnight.
+        let hours = |open: &str, close: &str| -> anyhow::Result<ScheduleHours> {
+            Ok(ScheduleHours::new(open.parse()?, close.parse()?)?)
+        };
+        let schedule = GymSchedule::with_hours(
+            GymSchedule::default().timezone(),
+            hours("06:30", "22:30")?,
+            hours("06:00", "24:00")?,
+        );
+        let grid = WeekGrid::new(&[], &schedule);
+        assert_eq!(grid.cell(0, 5), Cell::Closed);
+        assert_eq!(grid.cell(0, 6), Cell::NoData);
+        assert_eq!(grid.cell(0, 22), Cell::NoData);
+        assert_eq!(grid.cell(0, 23), Cell::Closed);
+        assert_eq!(grid.cell(6, 23), Cell::NoData);
+        assert_eq!(grid.hour_span(), 6..24);
+        Ok(())
     }
 
     #[test]

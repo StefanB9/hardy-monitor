@@ -63,6 +63,16 @@ impl PendingLoads {
     }
 }
 
+/// Whether a load runs regardless or only when its data changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reload {
+    /// Start, Refresh: always load.
+    Always,
+    /// Polling: first check the data's version, load only if it differs
+    /// from the one held.
+    IfChanged,
+}
+
 /// Where an error came from; a success from the same source clears it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ErrorSource {
@@ -71,6 +81,8 @@ pub(crate) enum ErrorSource {
     Week,
     Insights,
     Accuracy,
+    /// The Forecasts tab's period.
+    Performance,
     ForecastHistory,
     SuiteStatus,
     PublishedForecast,
@@ -85,6 +97,8 @@ pub(crate) enum ErrorSource {
     ChartRangeInput,
     /// Invalid repair dates.
     RepairDatesInput,
+    /// The Gyms overview's readings.
+    Gyms,
 }
 
 /// The active error of each source, oldest raised first.

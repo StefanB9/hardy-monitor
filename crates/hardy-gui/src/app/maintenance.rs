@@ -93,7 +93,7 @@ impl HardyMonitorApp {
         self.repair.last_result = None;
         self.errors.clear(ErrorSource::RepairDatesInput);
 
-        let repairer = DataRepairer::new(self.db.clone(), self.schedule.clone());
+        let repairer = DataRepairer::new(self.db.clone(), self.gym, self.schedule.clone());
         let now = self.clock.now_utc();
         // Failures show in the repair card, not the header.
         self.load(

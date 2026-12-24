@@ -4,11 +4,15 @@
 #![allow(clippy::float_cmp)]
 
 use anyhow::{Context, Result};
-use hardy_core::{api::GymApiClient, config::NetworkConfig};
+use hardy_core::{GymId, api::GymApiClient, config::NetworkConfig};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{method, path},
 };
+
+fn gym(id: i16) -> Result<GymId> {
+    GymId::new(id).context("valid gym id")
+}
 
 #[tokio::test]
 async fn test_fetch_occupancy_success() -> Result<()> {
@@ -32,8 +36,8 @@ async fn test_fetch_occupancy_success() -> Result<()> {
         connect_timeout_secs: 5,
     };
 
-    let client =
-        GymApiClient::new(mock_server.uri(), &config).context("Client creation should succeed")?;
+    let client = GymApiClient::new(gym(1)?, mock_server.uri(), &config)
+        .context("Client creation should succeed")?;
 
     let result = client.fetch_occupancy().await;
     assert!(result.is_ok(), "Fetch should succeed");
@@ -70,7 +74,7 @@ async fn test_fetch_occupancy_integer_value() -> Result<()> {
         connect_timeout_secs: 5,
     };
 
-    let client = GymApiClient::new(mock_server.uri(), &config)?;
+    let client = GymApiClient::new(gym(2)?, mock_server.uri(), &config)?;
     let response = client.fetch_occupancy().await?;
 
     assert_eq!(response.occupancy_percentage()?, 100.0);
@@ -99,7 +103,7 @@ async fn test_fetch_occupancy_zero() -> Result<()> {
         connect_timeout_secs: 5,
     };
 
-    let client = GymApiClient::new(mock_server.uri(), &config)?;
+    let client = GymApiClient::new(gym(1)?, mock_server.uri(), &config)?;
     let response = client.fetch_occupancy().await?;
 
     assert_eq!(response.occupancy_percentage()?, 0.0);
@@ -124,7 +128,7 @@ async fn test_api_client_clone_and_concurrent_use() -> Result<()> {
         connect_timeout_secs: 5,
     };
 
-    let client = GymApiClient::new(mock_server.uri(), &config)?;
+    let client = GymApiClient::new(gym(1)?, mock_server.uri(), &config)?;
 
     let client1 = client.clone();
     let client2 = client.clone();
@@ -163,7 +167,7 @@ async fn test_fetch_occupancy_unicode_in_name() -> Result<()> {
         connect_timeout_secs: 5,
     };
 
-    let client = GymApiClient::new(mock_server.uri(), &config)?;
+    let client = GymApiClient::new(gym(1)?, mock_server.uri(), &config)?;
     let response = client.fetch_occupancy().await?;
 
     assert_eq!(response.name, "Fitnessclub München 🏋️");
@@ -193,7 +197,7 @@ async fn test_fetch_occupancy_decimal_as_integer() -> Result<()> {
         connect_timeout_secs: 5,
     };
 
-    let client = GymApiClient::new(mock_server.uri(), &config)?;
+    let client = GymApiClient::new(gym(1)?, mock_server.uri(), &config)?;
     let response = client.fetch_occupancy().await?;
 
     assert_eq!(response.occupancy_percentage()?, 45.0);
@@ -224,7 +228,7 @@ async fn test_fetch_occupancy_extra_fields() -> Result<()> {
         connect_timeout_secs: 5,
     };
 
-    let client = GymApiClient::new(mock_server.uri(), &config)?;
+    let client = GymApiClient::new(gym(1)?, mock_server.uri(), &config)?;
     let response = client.fetch_occupancy().await?;
 
     assert_eq!(response.occupancy_percentage()?, 50.0);
@@ -253,7 +257,7 @@ async fn test_fetch_occupancy_very_small_decimal() -> Result<()> {
         connect_timeout_secs: 5,
     };
 
-    let client = GymApiClient::new(mock_server.uri(), &config)?;
+    let client = GymApiClient::new(gym(1)?, mock_server.uri(), &config)?;
     let response = client.fetch_occupancy().await?;
 
     assert!((response.occupancy_percentage()? - 0.001).abs() < 0.0001);

@@ -53,14 +53,19 @@ async fn insert_days(db: &hardy_core::Database, days: i64) -> Result<()> {
             rows.push((t, 10.0 + 3.0 * hour));
         }
     }
-    db.batch_insert(&rows, DataSource::Measured)
+    db.batch_insert(common::GYM, &rows, DataSource::Measured)
         .await
         .context("insert history")?;
     Ok(())
 }
 
 fn service() -> ForecastService {
-    ForecastService::with_models(&MlConfig::default(), GymSchedule::default(), &MODELS)
+    ForecastService::with_models(
+        &MlConfig::default(),
+        common::GYM,
+        GymSchedule::default(),
+        &MODELS,
+    )
 }
 
 #[tokio::test]
@@ -78,11 +83,14 @@ async fn test_run_now_stores_states_benchmark_selection_and_forecasts() -> Resul
     // The weekly model waits for more history.
     assert_eq!(service.fitted_count(), MODELS.len() - 1);
 
-    let records = tdb.db.model_records().await?;
-    let run = tdb.db.latest_benchmark().await?;
-    let selection = tdb.db.forecast_selection().await?;
-    let state = tdb.db.get_ml_state().await?;
-    let live = tdb.db.live_forecasts(&[SELECTED.to_string()]).await?;
+    let records = tdb.db.model_records(common::GYM).await?;
+    let run = tdb.db.latest_benchmark(common::GYM).await?;
+    let selection = tdb.db.forecast_selection(common::GYM).await?;
+    let state = tdb.db.get_ml_state(common::GYM).await?;
+    let live = tdb
+        .db
+        .live_forecasts(common::GYM, &[SELECTED.to_string()])
+        .await?;
     tdb.cleanup().await;
 
     assert_eq!(records.len(), MODELS.len());
@@ -164,17 +172,17 @@ async fn test_tick_runs_in_the_background_when_models_are_new() -> Result<()> {
     service.load(&tdb.db).await?;
     let now = local(3, 12, 0)?;
 
-    service.tick(&tdb.db, now).await?;
+    service.tick(&tdb.db, now, true).await?;
     let started = service.is_running();
     let finished = tokio::time::timeout(Duration::from_secs(120), async {
         while service.is_running() {
             tokio::time::sleep(Duration::from_millis(50)).await;
-            service.tick(&tdb.db, now).await?;
+            service.tick(&tdb.db, now, true).await?;
         }
         anyhow::Ok(())
     })
     .await;
-    let records = tdb.db.model_records().await?;
+    let records = tdb.db.model_records(common::GYM).await?;
     tdb.cleanup().await;
 
     assert!(started, "unknown models start a run at once");
@@ -192,6 +200,7 @@ async fn test_an_unreadable_stored_model_is_refitted() -> Result<()> {
     // A stored model this build cannot read must not count as fitted.
     tdb.db
         .save_model_states(
+            common::GYM,
             &[ModelUpdate {
                 model: "naive",
                 status: FitStatus::Fitted,
@@ -206,7 +215,9 @@ async fn test_an_unreadable_stored_model_is_refitted() -> Result<()> {
         .await?;
     let mut restarted = service();
     restarted.load(&tdb.db).await?;
-    restarted.tick(&tdb.db, now + TimeDelta::hours(7)).await?;
+    restarted
+        .tick(&tdb.db, now + TimeDelta::hours(7), true)
+        .await?;
     let started = restarted.is_running();
     tdb.cleanup().await;
 
@@ -221,12 +232,12 @@ async fn test_a_run_interrupted_by_a_restart_is_rerun() -> Result<()> {
     service().run_now(&tdb.db, local(3, 12, 0)?).await?;
     // After closing a run starts, then the daemon stops before it ends.
     let started = local(3, 23, 20)?;
-    tdb.db.start_training_attempt(started).await?;
+    tdb.db.start_training_attempt(common::GYM, started).await?;
 
     let mut restarted = service();
     restarted.load(&tdb.db).await?;
     restarted
-        .tick(&tdb.db, started + TimeDelta::minutes(5))
+        .tick(&tdb.db, started + TimeDelta::minutes(5), true)
         .await?;
     let running = restarted.is_running();
     tdb.cleanup().await;
@@ -236,19 +247,79 @@ async fn test_a_run_interrupted_by_a_restart_is_rerun() -> Result<()> {
 }
 
 #[tokio::test]
+async fn test_tick_holds_back_a_due_run_until_it_may_start() -> Result<()> {
+    let tdb = common::TestDatabase::new().await?;
+    insert_days(&tdb.db, 3).await?;
+    service().run_now(&tdb.db, local(3, 12, 0)?).await?;
+    let started = local(3, 23, 20)?;
+    tdb.db.start_training_attempt(common::GYM, started).await?;
+    let mut restarted = service();
+    restarted.load(&tdb.db).await?;
+
+    // Another gym is busy: the interrupted run waits, and no attempt is
+    // recorded.
+    let later = started + TimeDelta::minutes(5);
+    restarted.tick(&tdb.db, later, false).await?;
+    let held = restarted.is_running();
+    let attempt = tdb.db.get_ml_state(common::GYM).await?.last_attempt_at;
+    restarted
+        .tick(&tdb.db, later + TimeDelta::minutes(1), true)
+        .await?;
+    let running = restarted.is_running();
+    tdb.cleanup().await;
+
+    assert!(!held, "no run starts while another gym is busy");
+    assert_eq!(attempt, Some(started));
+    assert!(running, "the run starts once it may");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_tick_collects_a_finished_run_even_when_none_may_start() -> Result<()> {
+    let tdb = common::TestDatabase::new().await?;
+    insert_days(&tdb.db, 3).await?;
+    let mut service = service();
+    service.load(&tdb.db).await?;
+    let now = local(3, 12, 0)?;
+
+    service.tick(&tdb.db, now, true).await?;
+    let finished = tokio::time::timeout(Duration::from_secs(120), async {
+        while service.is_running() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            service.tick(&tdb.db, now, false).await?;
+        }
+        anyhow::Ok(())
+    })
+    .await;
+    let run = tdb.db.latest_benchmark(common::GYM).await?;
+    tdb.cleanup().await;
+
+    finished.context("run finishes")??;
+    assert!(run.is_some(), "the finished run is stored");
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_models_added_by_an_update_run_at_once() -> Result<()> {
     let tdb = common::TestDatabase::new().await?;
     insert_days(&tdb.db, 3).await?;
     let now = local(3, 12, 0)?;
     // An older build knew only some of the models.
-    ForecastService::with_models(&MlConfig::default(), GymSchedule::default(), &MODELS[..2])
-        .run_now(&tdb.db, now)
-        .await?;
+    ForecastService::with_models(
+        &MlConfig::default(),
+        common::GYM,
+        GymSchedule::default(),
+        &MODELS[..2],
+    )
+    .run_now(&tdb.db, now)
+    .await?;
 
     let mut updated = service();
     updated.load(&tdb.db).await?;
     // Well within the retry spacing for missing models.
-    updated.tick(&tdb.db, now + TimeDelta::minutes(30)).await?;
+    updated
+        .tick(&tdb.db, now + TimeDelta::minutes(30), true)
+        .await?;
     let running = updated.is_running();
     tdb.cleanup().await;
 
@@ -266,26 +337,32 @@ async fn test_ensembles_are_stored_reloaded_and_published() -> Result<()> {
         ModelId::BestMemberEnsemble,
         ModelId::StackedEnsemble,
     ];
-    let make =
-        || ForecastService::with_models(&MlConfig::default(), GymSchedule::default(), &models);
+    let make = || {
+        ForecastService::with_models(
+            &MlConfig::default(),
+            common::GYM,
+            GymSchedule::default(),
+            &models,
+        )
+    };
     let now = local(8, 0, 30)?;
     tokio::time::timeout(Duration::from_secs(120), make().run_now(&tdb.db, now))
         .await
         .context("run finishes")??;
-    let records = tdb.db.model_records().await?;
+    let records = tdb.db.model_records(common::GYM).await?;
 
     // A restarted daemon reads the stored ensembles back: no new run is
     // needed, and they are published from the members' forecasts.
     let mut restarted = make();
     restarted.load(&tdb.db).await?;
     restarted
-        .tick(&tdb.db, now + TimeDelta::minutes(30))
+        .tick(&tdb.db, now + TimeDelta::minutes(30), true)
         .await?;
     let running = restarted.is_running();
     let later = local(8, 10, 0)?;
     restarted.publish(&tdb.db, later).await?;
     let keys = ["ensemble_best_member", "daily_seasonal_naive"].map(String::from);
-    let live = tdb.db.live_forecasts(&keys).await?;
+    let live = tdb.db.live_forecasts(common::GYM, &keys).await?;
     tdb.cleanup().await;
 
     let status = |key: &str| records.iter().find(|r| r.model == key).map(|r| r.status);
@@ -319,22 +396,30 @@ async fn test_backfill_stores_every_day_and_holds_back_the_nightly_run() -> Resu
     service.start_backfill(&tdb.db, now);
     let started = service.is_backfilling();
     // New models would start a run at once, but the backfill comes first.
-    service.tick(&tdb.db, now).await?;
+    service.tick(&tdb.db, now, true).await?;
     let nightly_meanwhile = service.is_running();
     let finished = tokio::time::timeout(Duration::from_secs(120), async {
         while service.is_backfilling() {
             tokio::time::sleep(Duration::from_millis(50)).await;
-            service.tick(&tdb.db, now).await?;
+            service.tick(&tdb.db, now, true).await?;
         }
         anyhow::Ok(())
     })
     .await;
     let nightly_after = service.is_running();
-    let stored = tdb.db.has_forecast_history().await?;
-    let history = tdb.db.forecast_history(local(0, 0, 0)?, now).await?;
+    let stored = tdb.db.has_forecast_history(common::GYM).await?;
+    let history = tdb
+        .db
+        .forecast_history(common::GYM, local(0, 0, 0)?, now)
+        .await?;
     let accuracy = tdb
         .db
-        .forecast_accuracy(local(0, 0, 0)?, now, GymSchedule::default().timezone())
+        .forecast_accuracy(
+            common::GYM,
+            local(0, 0, 0)?,
+            now,
+            GymSchedule::default().timezone(),
+        )
         .await?;
     tdb.cleanup().await;
 
@@ -365,10 +450,18 @@ async fn test_a_nightly_run_appends_its_newest_day_to_the_history() -> Result<()
     tokio::time::timeout(Duration::from_secs(120), service.run_now(&tdb.db, now))
         .await
         .context("run finishes")??;
-    let history = tdb.db.forecast_history(local(0, 0, 0)?, now).await?;
+    let history = tdb
+        .db
+        .forecast_history(common::GYM, local(0, 0, 0)?, now)
+        .await?;
     let accuracy = tdb
         .db
-        .forecast_accuracy(local(0, 0, 0)?, now, GymSchedule::default().timezone())
+        .forecast_accuracy(
+            common::GYM,
+            local(0, 0, 0)?,
+            now,
+            GymSchedule::default().timezone(),
+        )
         .await?;
     tdb.cleanup().await;
 

@@ -1,46 +1,34 @@
 //! The steps that repair one day, in the order `repair_day` runs them.
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 
-use super::DataRepairer;
+use super::{DataRepairer, DaySpan};
 use crate::db::{DataSource, OccupancyLog};
 
 /// Gaps up to this long are filled by interpolation.
 const MAX_GAP_MINUTES: i64 = 5;
 
 impl DataRepairer {
+    /// Deletes readings of the day's calendar date taken while the gym was
+    /// closed, and zeroes the readings at a real opening or closing.
     pub(super) async fn clean_outside_hours(
         &self,
         records: &[OccupancyLog],
-        date: NaiveDate,
-        open_hour: u32,
-        close_hour: u32,
+        day: &DaySpan,
     ) -> Result<(u32, u32)> {
-        let local_tz = self.schedule.timezone();
-
-        let open_time = NaiveTime::from_hms_opt(open_hour, 0, 0)
-            .ok_or_else(|| anyhow::anyhow!("invalid open hour: {open_hour}"))?;
-        let close_time = NaiveTime::from_hms_opt(close_hour, 0, 0)
-            .ok_or_else(|| anyhow::anyhow!("invalid close hour: {close_hour}"))?;
+        let tz = self.schedule.timezone();
+        let anchors: Vec<DateTime<Utc>> = day.anchors().collect();
 
         let mut ids_to_delete = Vec::new();
         let mut ids_to_zero = Vec::new();
 
         for record in records {
-            let local_dt = record.timestamp.with_timezone(&local_tz);
-            let local_date = local_dt.date_naive();
-            let local_time = local_dt.time();
-
-            if local_date != date {
-                continue;
-            }
-
-            if local_time < open_time || local_time > close_time {
+            // `is_open` also keeps a midnight closing minute of the day
+            // before, which belongs to that day.
+            if day.is_own_date(record.timestamp, tz) && !self.schedule.is_open(&record.timestamp) {
                 ids_to_delete.push(record.id);
-            } else if (local_time == open_time || local_time == close_time)
-                && record.percentage != 0.0
-            {
+            } else if anchors.contains(&record.timestamp) && record.percentage != 0.0 {
                 ids_to_zero.push(record.id);
             }
         }
@@ -117,139 +105,52 @@ impl DataRepairer {
         u32::try_from(updates.len()).context("too many records smoothed")
     }
 
-    pub(super) async fn fill_gaps(
-        &self,
-        records: &[OccupancyLog],
-        date: NaiveDate,
-        open_hour: u32,
-        close_hour: u32,
-    ) -> Result<u32> {
-        let mut filled_count = 0;
-        let local_tz = self.schedule.timezone();
-
-        let mut data_points: Vec<(i64, f64)> = Vec::new();
-
-        for record in records {
-            let local_dt = record.timestamp.with_timezone(&local_tz);
-            let local_date = local_dt.date_naive();
-
-            if local_date == date {
-                let minute_of_day = i64::from(local_dt.hour()) * 60 + i64::from(local_dt.minute());
-                data_points.push((minute_of_day, record.percentage));
-            }
-        }
-
-        data_points.sort_by_key(|(m, _)| *m);
-
-        if data_points.len() < 2 {
-            return Ok(0);
-        }
-
-        let open_minute = i64::from(open_hour) * 60;
-        let close_minute = i64::from(close_hour) * 60;
+    /// Interpolates gaps of up to [`MAX_GAP_MINUTES`] within the day's
+    /// opening hours, minute by minute in real time (so a DST change does not
+    /// distort a gap).
+    pub(super) async fn fill_gaps(&self, records: &[OccupancyLog], day: &DaySpan) -> Result<u32> {
+        let mut data_points: Vec<(DateTime<Utc>, f64)> = records
+            .iter()
+            .filter(|r| day.contains(r.timestamp))
+            .map(|r| (r.timestamp, r.percentage))
+            .collect();
+        data_points.sort_by_key(|(t, _)| *t);
 
         let mut inserts: Vec<(DateTime<Utc>, f64)> = Vec::new();
-
-        for i in 0..data_points.len() - 1 {
-            let (m1, v1) = data_points[i];
-            let (m2, v2) = data_points[i + 1];
-
-            let gap_minutes = m2 - m1;
-
-            if gap_minutes > 1
-                && gap_minutes <= MAX_GAP_MINUTES
-                && m1 >= open_minute
-                && m2 <= close_minute
-            {
-                for m in (m1 + 1)..m2 {
-                    #[allow(clippy::cast_precision_loss)]
-                    let t = (m - m1) as f64 / gap_minutes as f64;
-                    let interpolated = v1 + t * (v2 - v1);
-
-                    let hour = u32::try_from(m / 60).unwrap_or(0);
-                    let minute = u32::try_from(m % 60).unwrap_or(0);
-                    let local_time = NaiveTime::from_hms_opt(hour, minute, 0)
-                        .ok_or_else(|| anyhow::anyhow!("invalid time {hour}:{minute}"))?;
-                    let local_dt = local_tz
-                        .from_local_datetime(&date.and_time(local_time))
-                        .single()
-                        .context("Invalid local datetime for interpolation")?;
-                    let utc_dt = local_dt.with_timezone(&Utc);
-
-                    inserts.push((utc_dt, interpolated));
-                    filled_count += 1;
-                }
+        for pair in data_points.windows(2) {
+            let [(t1, v1), (t2, v2)] = pair else { continue };
+            let gap_minutes = (*t2 - *t1).num_minutes();
+            if gap_minutes <= 1 || gap_minutes > MAX_GAP_MINUTES {
+                continue;
+            }
+            for m in 1..gap_minutes {
+                #[allow(clippy::cast_precision_loss)]
+                let t = m as f64 / gap_minutes as f64;
+                inserts.push((*t1 + TimeDelta::minutes(m), v1 + t * (v2 - v1)));
             }
         }
 
         if !inserts.is_empty() {
             self.db
-                .batch_insert(&inserts, DataSource::Interpolated)
+                .batch_insert(self.gym, &inserts, DataSource::Interpolated)
                 .await?;
         }
 
-        Ok(filled_count)
+        u32::try_from(inserts.len()).context("too many gaps filled")
     }
 
-    pub(super) async fn ensure_start_of_day_entry(
+    /// Adds a 0 % boundary reading at `at` unless one is stored there.
+    pub(super) async fn ensure_boundary_entry(
         &self,
         records: &[OccupancyLog],
-        date: NaiveDate,
-        open_hour: u32,
+        at: DateTime<Utc>,
     ) -> Result<bool> {
-        let local_tz = self.schedule.timezone();
-
-        let start_time = NaiveTime::from_hms_opt(open_hour, 0, 0)
-            .ok_or_else(|| anyhow::anyhow!("invalid open hour: {open_hour}"))?;
-        let local_dt = local_tz
-            .from_local_datetime(&date.and_time(start_time))
-            .single()
-            .context("Invalid local datetime for start of day entry")?;
-        let utc_dt = local_dt.with_timezone(&Utc);
-
-        let exists = records.iter().any(|r| {
-            let local = r.timestamp.with_timezone(&local_tz);
-            local.date_naive() == date && local.hour() == open_hour && local.minute() == 0
-        });
-
-        if exists {
-            Ok(false)
-        } else {
-            self.db
-                .insert_with_source(utc_dt, 0.0, DataSource::Boundary)
-                .await?;
-            Ok(true)
+        if records.iter().any(|r| r.timestamp == at) {
+            return Ok(false);
         }
-    }
-
-    pub(super) async fn ensure_end_of_day_entry(
-        &self,
-        records: &[OccupancyLog],
-        date: NaiveDate,
-        close_hour: u32,
-    ) -> Result<bool> {
-        let local_tz = self.schedule.timezone();
-
-        let end_time = NaiveTime::from_hms_opt(close_hour, 0, 0)
-            .ok_or_else(|| anyhow::anyhow!("invalid close hour: {close_hour}"))?;
-        let local_dt = local_tz
-            .from_local_datetime(&date.and_time(end_time))
-            .single()
-            .context("Invalid local datetime for end of day entry")?;
-        let utc_dt = local_dt.with_timezone(&Utc);
-
-        let exists = records.iter().any(|r| {
-            let local = r.timestamp.with_timezone(&local_tz);
-            local.date_naive() == date && local.hour() == close_hour && local.minute() == 0
-        });
-
-        if exists {
-            Ok(false)
-        } else {
-            self.db
-                .insert_with_source(utc_dt, 0.0, DataSource::Boundary)
-                .await?;
-            Ok(true)
-        }
+        self.db
+            .insert_with_source(self.gym, at, 0.0, DataSource::Boundary)
+            .await?;
+        Ok(true)
     }
 }

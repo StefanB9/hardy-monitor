@@ -16,6 +16,7 @@ const FALLBACK_THRESHOLD: f64 = 30.0;
 #[derive(Debug)]
 pub(crate) struct AlertControls {
     settings: Option<AlertSettings>,
+    rules: AlertRules,
     engine: AlertEngine,
     duration: AlertDuration,
     pending_threshold: Option<f64>,
@@ -25,10 +26,19 @@ impl AlertControls {
     pub(crate) fn new(rules: AlertRules) -> Self {
         Self {
             settings: None,
-            engine: AlertEngine::new(rules),
+            engine: AlertEngine::new(rules.clone()),
+            rules,
             duration: AlertDuration::UntilClosing,
             pending_threshold: None,
         }
+    }
+
+    /// Forgets the previous gym's settings and dip, until the new gym's
+    /// settings load.
+    pub(crate) fn switch_gym(&mut self) {
+        self.settings = None;
+        self.pending_threshold = None;
+        self.engine = AlertEngine::new(self.rules.clone());
     }
 
     /// Adopts settings loaded from (or just saved to) the database.
@@ -162,6 +172,33 @@ mod tests {
             at,
             SettingsSource::Migration,
         )?)
+    }
+
+    #[test]
+    fn test_alert_controls_start_over_for_another_gym() -> Result<()> {
+        let schedule = GymSchedule::default();
+        let armed = AlertSettings::armed(
+            30.0,
+            AlertDuration::Always,
+            local(9, 0)?,
+            &schedule,
+            SettingsSource::Gui,
+        )?;
+        let mut c = controls_with(armed.clone())?;
+        assert!(c.observe(20.0, local(10, 0)?, &schedule).is_some());
+
+        c.switch_gym();
+        assert_eq!(
+            c.status_line(local(10, 1)?, &schedule),
+            "Loading…",
+            "the old gym's settings are gone"
+        );
+        c.set_settings(armed);
+        assert!(
+            c.observe(20.0, local(10, 1)?, &schedule).is_some(),
+            "a dip at the new gym is a new dip"
+        );
+        Ok(())
     }
 
     #[test]

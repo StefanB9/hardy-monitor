@@ -25,7 +25,7 @@ async fn test_alert_settings_default_row_is_disarmed() -> Result<()> {
 
     let settings = tdb
         .db
-        .get_alert_settings()
+        .get_alert_settings(common::GYM)
         .await
         .context("default settings row exists")?;
     assert!(!settings.enabled());
@@ -52,17 +52,30 @@ async fn test_alert_settings_round_trip() -> Result<()> {
     )
     .context("valid armed settings")?;
     tdb.db
-        .save_alert_settings(&armed)
+        .save_alert_settings(common::GYM, &armed)
         .await
         .context("save should succeed")?;
 
-    let loaded = tdb.db.get_alert_settings().await.context("load")?;
+    let loaded = tdb
+        .db
+        .get_alert_settings(common::GYM)
+        .await
+        .context("load")?;
     assert_eq!(loaded, armed);
     assert!(loaded.is_active(now));
 
     let off = loaded.disarmed(utc(2024, 6, 17, 9, 0)?, SettingsSource::Gui);
-    tdb.db.save_alert_settings(&off).await.context("save")?;
-    assert_eq!(tdb.db.get_alert_settings().await.context("load")?, off);
+    tdb.db
+        .save_alert_settings(common::GYM, &off)
+        .await
+        .context("save")?;
+    assert_eq!(
+        tdb.db
+            .get_alert_settings(common::GYM)
+            .await
+            .context("load")?,
+        off
+    );
 
     tdb.cleanup().await;
 

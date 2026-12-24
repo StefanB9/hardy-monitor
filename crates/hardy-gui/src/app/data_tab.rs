@@ -29,11 +29,12 @@ impl HardyMonitorApp {
     pub(super) fn load_data_table(&mut self) -> Task<Message> {
         let (start, end) = self.data_window();
         let db = self.db.clone();
+        let gym = self.gym;
         let id = self.ui.data_requests.issue();
         // The query's end is inclusive; the window's is not.
         let end = end - chrono::TimeDelta::microseconds(1);
         self.load(
-            async move { db.get_history_range(start, end).await },
+            async move { db.get_history_range(gym, start, end).await },
             move |r: anyhow::Result<Vec<OccupancyLog>>| {
                 Message::DataLoaded(id, r.map_err(db_err("load_data_table")))
             },

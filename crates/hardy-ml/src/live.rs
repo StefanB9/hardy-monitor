@@ -10,8 +10,9 @@ use std::{
 use chrono::{DateTime, TimeDelta, Utc};
 use hardy_core::{
     GymSchedule,
-    db::{ForecastLogEntry, LiveForecast},
+    db::{ForecastLogEntry, LiveForecast, ModelForecast},
 };
+use rayon::prelude::*;
 
 use crate::{
     benchmark::{Bucket, Ensemble, Interval, Selection},
@@ -77,7 +78,7 @@ pub struct LiveForecasts {
 
 /// Forecasts of every model in `fitted` from the newest slot boundary at or
 /// before `now`.
-pub fn forecast_all<S1: BuildHasher, S2: BuildHasher, S3: BuildHasher>(
+pub fn forecast_all<S1: BuildHasher + Sync, S2: BuildHasher, S3: BuildHasher>(
     fitted: &HashMap<ModelId, AnyModel, S1>,
     ensembles: &HashMap<ModelId, Ensemble<ModelId>, S2>,
     intervals: &HashMap<ModelId, HorizonIntervals, S3>,
@@ -93,15 +94,21 @@ pub fn forecast_all<S1: BuildHasher, S2: BuildHasher, S3: BuildHasher>(
     });
     let data = Observed::new(&grid, &seen, schedule, origin);
 
-    let mut models = Vec::with_capacity(fitted.len());
+    // Each model's forecast is independent: computed in parallel, kept in
+    // the order of `ModelId::ALL`.
+    let results: Vec<(ModelId, Result<Vec<f64>, MlError>)> = ModelId::ALL
+        .par_iter()
+        .filter_map(|id| {
+            let model = fitted.get(id)?;
+            Some((*id, guarded(|| suite::forecast(model, &data))))
+        })
+        .collect();
+    let mut models = Vec::with_capacity(results.len());
     let mut failures = Vec::new();
-    for id in ModelId::ALL {
-        let Some(model) = fitted.get(id) else {
-            continue;
-        };
-        match guarded(|| suite::forecast(model, &data)) {
+    for (id, result) in results {
+        match result {
             Ok(values) => {
-                let model_intervals = intervals.get(id).copied().unwrap_or_default();
+                let model_intervals = intervals.get(&id).copied().unwrap_or_default();
                 let points = (1..=HORIZON_STEPS)
                     .zip(values)
                     .map(|(step, value)| (step, data.grid().step_end(step), value))
@@ -113,9 +120,9 @@ pub fn forecast_all<S1: BuildHasher, S2: BuildHasher, S3: BuildHasher>(
                         bounds: model_intervals.for_step(step).map(|i| i.around(value)),
                     })
                     .collect();
-                models.push((*id, points));
+                models.push((id, points));
             }
-            Err(e) => failures.push((*id, e)),
+            Err(e) => failures.push((id, e)),
         }
     }
     let combined = combine_ensembles(&models, ensembles, intervals);
@@ -225,6 +232,32 @@ impl LiveForecasts {
                 .iter()
                 .map(|(p, id)| row(SELECTED, p, Some(*id))),
         );
+        rows
+    }
+
+    /// Rows for the per-model forecast log: every model's forecast and the
+    /// default one, `steps` slots ahead (`None` where the gym is closed).
+    pub fn model_log(&self, steps: usize) -> Vec<ModelForecast> {
+        let row = |model: &str, points: &mut dyn Iterator<Item = &Point>| {
+            let mut entry = ModelForecast {
+                model: model.to_string(),
+                forecast: vec![None; steps],
+                low: vec![None; steps],
+                high: vec![None; steps],
+            };
+            for point in points.filter(|p| (1..=steps).contains(&p.step)) {
+                let i = point.step - 1;
+                entry.forecast[i] = Some(point.value);
+                entry.low[i] = point.bounds.map(|(low, _)| low);
+                entry.high[i] = point.bounds.map(|(_, high)| high);
+            }
+            entry
+        };
+        let mut rows = Vec::with_capacity(self.models.len() + 1);
+        for (id, points) in &self.models {
+            rows.push(row(id.key(), &mut points.iter()));
+        }
+        rows.push(row(SELECTED, &mut self.selected.iter().map(|(p, _)| p)));
         rows
     }
 
@@ -380,6 +413,45 @@ mod tests {
         assert_eq!(log[0].model.as_deref(), Some("naive"));
         assert_relative_eq!(log[0].predicted, 40.0);
         assert_relative_eq!(log[0].low, 40.0);
+    }
+
+    #[test]
+    fn test_model_log_has_one_row_per_model_and_the_default() {
+        let origin = local(2, 10, 0);
+        let point = |step: usize, value: f64, bounds: Option<(f64, f64)>| Point {
+            step,
+            target: origin + SLOT * i32::try_from(step).unwrap_or_default(),
+            value,
+            bounds,
+        };
+        let live = LiveForecasts {
+            origin,
+            models: vec![(
+                ModelId::Naive,
+                // Step 3 is closed; step 30 lies beyond what is logged.
+                vec![
+                    point(1, 30.0, Some((25.0, 36.0))),
+                    point(2, 31.0, None),
+                    point(4, 33.0, None),
+                    point(30, 50.0, None),
+                ],
+            )],
+            selected: vec![(point(1, 30.0, Some((25.0, 36.0))), ModelId::Naive)],
+            failures: Vec::new(),
+        };
+
+        let log = live.model_log(4);
+
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].model, "naive");
+        assert_eq!(
+            log[0].forecast,
+            vec![Some(30.0), Some(31.0), None, Some(33.0)]
+        );
+        assert_eq!(log[0].low, vec![Some(25.0), None, None, None]);
+        assert_eq!(log[0].high, vec![Some(36.0), None, None, None]);
+        assert_eq!(log[1].model, SELECTED);
+        assert_eq!(log[1].forecast, vec![Some(30.0), None, None, None]);
     }
 
     #[test]

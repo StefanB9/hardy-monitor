@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO model_forecast_log (gym_id, made_at, model, forecast, low, high)\n            SELECT $7, $1, m.model,\n                   ($3::real[])[(m.i::int4 - 1) * $6 + 1 : m.i::int4 * $6],\n                   ($4::real[])[(m.i::int4 - 1) * $6 + 1 : m.i::int4 * $6],\n                   ($5::real[])[(m.i::int4 - 1) * $6 + 1 : m.i::int4 * $6]\n            FROM UNNEST($2::text[]) WITH ORDINALITY AS m(model, i)\n            ON CONFLICT (gym_id, made_at, model) DO NOTHING\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "TextArray",
+        "Float4Array",
+        "Float4Array",
+        "Float4Array",
+        "Int4",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "81f9223c7f406b35ac7398c5ebe63485d70eaeee8243e209d476b43e5ee7c18c"
+}

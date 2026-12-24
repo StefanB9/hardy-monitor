@@ -5,6 +5,9 @@ use hardy_core::schedule::GymSchedule;
 
 /// Whether the gym is open and when that changes, in gym-local time.
 pub fn opening_status(now: DateTime<Utc>, schedule: &GymSchedule) -> String {
+    if schedule.always_open() {
+        return "Open 24/7".to_string();
+    }
     let tz = schedule.timezone();
     if schedule.is_open(&now) {
         let closes = schedule.next_closing_after(now).with_timezone(&tz);
@@ -52,6 +55,17 @@ mod tests {
     fn test_opening_status_open() -> Result<()> {
         let s = GymSchedule::default();
         assert_eq!(opening_status(local(0, 12, 0)?, &s), "Open · closes 23:00");
+        Ok(())
+    }
+
+    #[test]
+    fn test_opening_status_of_an_always_open_gym() -> Result<()> {
+        let s = GymSchedule::with_hours(
+            GymSchedule::default().timezone(),
+            hardy_core::config::ScheduleHours::ALL_DAY,
+            hardy_core::config::ScheduleHours::ALL_DAY,
+        );
+        assert_eq!(opening_status(local(0, 23, 50)?, &s), "Open 24/7");
         Ok(())
     }
 

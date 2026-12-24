@@ -10,8 +10,8 @@ use crate::{
     style::{self},
     time_range::can_step_back,
     views::{
-        self, DataProps, InsightsProps, ModelDataProps, NowProps, PlanProps, WeekProps,
-        components::secondary_button, schema_notice::SchemaGate,
+        self, DataProps, ForecastsProps, GymsProps, InsightsProps, MaintenanceProps, NowProps,
+        PlanProps, WeekProps, components::secondary_button, schema_notice::SchemaGate,
     },
 };
 
@@ -22,6 +22,12 @@ impl HardyMonitorApp {
             return views::schema_notice::view(&self.schema);
         }
         let content = match self.ui.current_view {
+            ViewMode::Gyms => views::gyms::view(&GymsProps {
+                cards: self.gym_cards(),
+                selected: self.gym,
+                low_threshold: self.config.thresholds.low_occupancy_percent,
+                high_threshold: self.config.thresholds.high_occupancy_percent,
+            }),
             ViewMode::Now => views::now::view(&self.now_props()),
             ViewMode::Week => views::week::view(WeekProps {
                 grid: &self.data.week_grid,
@@ -65,14 +71,26 @@ impl HardyMonitorApp {
                 high_threshold: self.config.thresholds.high_occupancy_percent,
                 curve_cache: &self.ui.plan_cache,
             }),
-            ViewMode::ModelData => views::model_data::view(ModelDataProps {
+            ViewMode::Forecasts => views::forecasts::view(ForecastsProps {
                 timezone: self.schedule.timezone(),
+                error_grid: &self.forecasts.error_grid,
+                tab: self.forecasts.tab,
+                period: self.forecasts.period,
+                period_label: views::forecasts::period_label(self.forecasts.period),
+                source: self.forecasts.source,
+                picked: self.forecasts.picked,
+                day: self.forecasts.day,
+                performance: self.forecasts.performance.as_ref(),
+                detail: self.forecasts.detail.as_ref(),
+                caches: &self.forecasts.caches,
                 leaderboard: self.data.forecasting.leaderboard(),
                 leaderboard_sort: self.ui.leaderboard_sort,
                 leaderboard_family: self.ui.leaderboard_family,
-                accuracy: self.data.accuracy.as_ref(),
                 run_pending: self.data.forecasting.run_pending(),
                 last_run_error: self.data.forecasting.last_error(),
+                accuracy: self.data.accuracy.as_ref(),
+            }),
+            ViewMode::Maintenance => views::maintenance::view(MaintenanceProps {
                 repair_start: &self.repair.start_date,
                 repair_end: &self.repair.end_date,
                 repair_running: self.repair.is_running,
@@ -153,12 +171,19 @@ impl HardyMonitorApp {
             .with_timezone(&tz)
             .format("%A, %-d %B")
             .to_string();
+        // The overview covers all gyms, the other views the selected one.
+        let in_overview = self.ui.current_view == ViewMode::Gyms;
+        let caption = if in_overview {
+            date
+        } else {
+            format!("{} · {date}", self.gym_name)
+        };
 
         let (dot, status): (Color, String) = if self.is_updating() {
             (style::ACCENT, "Updating…".to_string())
         } else if let Some(e) = self.errors.latest() {
             (style::DANGER, e.to_string())
-        } else if let Some(warning) = self.freshness().warning(tz) {
+        } else if !in_overview && let Some(warning) = self.freshness().warning(tz) {
             (style::WARNING, warning)
         } else {
             match self.data.last_update {
@@ -191,7 +216,7 @@ impl HardyMonitorApp {
                 text(self.ui.current_view.title())
                     .size(style::TEXT_TITLE)
                     .color(style::TEXT_PRIMARY),
-                text(date)
+                text(caption)
                     .size(style::TEXT_CAPTION)
                     .color(style::TEXT_TERTIARY),
             ]

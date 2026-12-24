@@ -10,7 +10,7 @@ Cargo workspace with 5 members:
 hardy-monitor/                         (workspace root)
 ├── Cargo.toml                         [workspace] manifest — all dependency versions here
 ├── config.toml                        Documented example configuration
-├── migrations/                        sqlx migrations: occupancy_logs (+ quarantine), alert_settings,
+├── migrations/                        sqlx migrations: gyms, occupancy_logs (+ quarantine), alert_settings,
 │                                      ml_state, repair_state, forecast_log, forecast suite (forecast_models,
 │                                      benchmark_runs / _models / _scores, forecast_selection, live_forecasts),
 │                                      forecast_history, forecaster_lease
@@ -21,18 +21,21 @@ hardy-monitor/                         (workspace root)
 │   ├── hardy-core/                    (library — shared by daemon, forecaster, ML and GUI)
 │   │   ├── src/
 │   │   │   ├── lib.rs                 Module declarations + re-exports
-│   │   │   ├── accuracy.rs            Summaries of logged forecast accuracy
+│   │   │   ├── accuracy/              Accuracy measures (error sums → MAE, bias, skill, coverage, …),
+│   │   │   │                          breakdowns per day, summaries of the hourly log; decisions.rs:
+│   │   │   │                          whether picked quiet hours turned out quiet
 │   │   │   ├── alert/                 Low-occupancy alerts: settings, engine, windows, phone commands, service
 │   │   │   ├── analytics/             Stats, day analysis, peak/quiet slots, insights, period comparison,
 │   │   │   │                          trend; time.rs: gym-local time helpers
 │   │   │   ├── api.rs                 GymApiClient (reqwest HTTP)
 │   │   │   ├── cli.rs                 Command-line options shared by daemon and GUI (--console)
 │   │   │   ├── config/                AppConfig + load (TOML + env var); one file per section group;
-│   │   │   │                          validation.rs
-│   │   │   ├── db/                    Database (sqlx PgPool): readings, averages, export (CSV), alert settings,
+│   │   │   │                          gyms.rs: [[gyms]] list (ids, URLs, hours); validation.rs
+│   │   │   ├── db/                    Database (sqlx PgPool), per gym: gyms, readings, averages, export (CSV), alert settings,
 │   │   │   │                          ml state, suite (model states), benchmark, live forecasts, repair state,
 │   │   │   │                          forecast log, forecast history; schema.rs: migrations + version check
 │   │   │   ├── error.rs               AppError, NetworkErrorKind, DatabaseError (thiserror)
+│   │   │   ├── gym.rs                 GymId (the endpoint's stud_nr), GymKey (short name in commands)
 │   │   │   ├── health.rs              HealthMonitor: outage / resumed messages for the daemon
 │   │   │   ├── ntfy.rs                ntfy client (publish, poll)
 │   │   │   ├── repair/                DataRepairer; steps.rs: gap filling, outliers, smoothing, boundaries;
@@ -42,7 +45,7 @@ hardy-monitor/                         (workspace root)
 │   │   │   │                          holidays (Easter)
 │   │   │   └── traits.rs              Clock, Notifier, SystemClock, MockClock, MockNotifier
 │   │   └── tests/                     Integration tests (TestDatabase / wiremock): api, api_errors,
-│   │                                  db_connect, db_readings, db_averages, db_alert_settings, db_models,
+│   │                                  db_connect, db_gyms, db_readings, db_averages, db_alert_settings, db_models,
 │   │                                  schema, migrations, repair, forecast_log, forecast_history,
 │   │                                  forecaster_lease, alert_service, ntfy,
 │   │                                  notifier, schedule_clock; common/mod.rs: TestDatabase and
@@ -64,27 +67,31 @@ hardy-monitor/                         (workspace root)
 │   │   │                              rows), service, retrain, confidence, progress (stage reporting)
 │   │   └── tests/service.rs           Nightly run and live publishing against a real database
 │   │
-│   ├── hardy-daemon/                  (binary — headless fetch loop for a small cloud instance; the only
-│   │   │                              process that migrates; no forecasting)
+│   ├── hardy-daemon/                  (binary — headless fetch loop for all configured gyms on a small
+│   │   │                              cloud instance; the only process that migrates; no forecasting)
 │   │   └── src/
 │   │       ├── main.rs                Startup and the fetch loop
-│   │       ├── cycle.rs               One fetch cycle: fetch, store, log (shutdown grace)
+│   │       ├── cycle.rs               One fetch cycle: every open gym at once, store, log (shutdown grace)
+│       ├── gyms.rs                The monitored gyms: client, hours, outage tracking, nightly repair
 │   │       ├── timing.rs              Minute alignment and drift correction
 │   │       ├── connect.rs             Database connect with retry, health and schema checks
-│   │       ├── upkeep.rs              Nightly repair, schema check
+│   │       ├── upkeep.rs              Nightly repair per gym, schema check
 │   │       └── logging.rs             tracing setup (console / rotated file)
 │   │
 │   ├── hardy-forecaster/              (binary — long-running forecasting on a stronger machine; one at a
 │   │   │                              time via a lease row (works through poolers); waits for the
 │   │   │                              daemon's migrations)
 │   │   └── src/
-│   │       ├── main.rs                Startup (schema wait, lock, history backfill) and the minute loop:
-│   │       │                          nightly run, quarter-hour publishing
+│   │       ├── main.rs                Startup (schema wait, lock, a service per gym) and the minute loop:
+│   │       │                          nightly runs, quarter-hour publishing
+│   │       ├── gyms.rs                A forecasting service per gym; one runs (nightly run or backfill)
+│   │       │                          at a time
 │   │       ├── args.rs                Command line: shared options plus --backfill
 │   │       ├── lease.rs               Lease holder id, renewal tracking (stop when lost)
 │   │       ├── forecasts.rs           Live forecasts every quarter hour while open, hourly accuracy log
-│   │       ├── status.rs              Status line between runs
-│   │       ├── progress.rs            Terminal progress bars (indicatif); log lines above the bars
+│   │       ├── status.rs              Status line between runs: busy gym, models per gym
+│   │       ├── progress.rs            Terminal progress bars (indicatif), labelled with the gym; log lines
+│   │       │                          above the bars
 │   │       └── logging.rs             tracing setup (rotated file; console with --console / debug)
 │   │
 │   └── hardy-gui/                     (binary + library — iced desktop GUI)
@@ -92,13 +99,20 @@ hardy-monitor/                         (workspace root)
 │       └── src/
 │           ├── main.rs                Entry point, tray icon, iced runner
 │           ├── lib.rs                 Module declarations
-│           ├── app/                   HardyMonitorApp (mod), message (Message, ViewMode), update, data
+│           ├── app/                   HardyMonitorApp (mod), message (Message, ViewMode; results tagged with
+│           │                          their gym), update, gyms (overview, switching gym), data
 │           │                          (applying loaded data), data_tab (Data tab loads, period, scroll),
+│           │                          forecasts (Forecasts tab loads, sub-page, period, model picked),
 │           │                          maintenance (export/repair), view (shell), sidebar, tasks (DB loads)
+│           ├── gui_settings.rs        gui.json: the gym last shown (per computer)
+│           ├── gym_cards.rs           Overview cards: occupancy while open, opening state, today's line
 │           ├── style.rs               Design tokens: colours, occupancy scale, type/spacing scales
 │           ├── forecasting.rs         Forecast state: published forecast, model states, quiet window
 │           ├── leaderboard/           Forecast models table: benchmark error per horizon, standing;
 │           │                          order.rs: column sort, family filter, picker order
+│           ├── performance/           Forecasts tab figures: period, measures over time, live scores per
+│           │                          model (live.rs), a model's detail (model.rs), misses, worst days
+│           │                          and decision quality (misses.rs)
 │           ├── quiet_window.rs        Next quiet hour (forecast, else slot averages)
 │           ├── time_range.rs          ChartRange / AnalyticsRange and the instants they cover
 │           ├── data_table.rs          Data tab: day/week periods, rows in view, reading counts by source
@@ -106,10 +120,14 @@ hardy-monitor/                         (workspace root)
 │           ├── tray.rs                Tray tooltip and status dot
 │           ├── alerts.rs              Alert controls (shared settings, desktop popups)
 │           ├── notifier.rs            SystemNotifier (desktop popups)
-│           ├── widgets/               Canvas widgets: gauge, heatmap/ (grid.rs: WeekGrid), history_chart/
-│           │                          (plot, layers, past forecast layer, axis)
-│           └── views/                 now/, week, data (readings table), insights, model_data/,
-│                                      schema_notice, opening;
+│           ├── widgets/               Canvas widgets: gauge, heatmap/ (grid.rs: WeekGrid; occupancy or error
+│           │                          scale), sparkline (today's line on a card), history_chart/
+│           │                          (plot, layers, past forecast layer, axis), plot/ (line chart,
+│           │                          scatter plot)
+│           └── views/                 gyms (overview), now/, week, data (readings table), insights, plan/, forecasts/
+│                                      (overview, models, model detail, leaderboard, hourly log, when &
+│                                      where, intervals & bias, misses & days),
+│                                      maintenance/ (repair, export), schema_notice, opening;
 │                                      components/ (cards, buttons, …)
 ```
 

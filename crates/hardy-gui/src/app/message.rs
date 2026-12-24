@@ -1,25 +1,28 @@
 //! What the app reacts to, and the views it can show.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use hardy_core::{
+    GymId,
     alert::{AlertDuration, AlertSettings},
     db::{
-        ForecastHistoryEntry, HorizonAccuracy, HourlyAverage, LiveForecast, OccupancyLog,
-        QuarterHourAverage, SchemaStatus,
+        ForecastHistoryEntry, HorizonAccuracy, HourlyAverage, LiveForecast, LiveForecastsVersion,
+        OccupancyLog, QuarterHourAverage, SchemaStatus, SuiteVersion,
     },
     error::AppError,
     repair::RepairSummary,
 };
-use hardy_ml::suite::Family;
+use hardy_ml::suite::{Family, ModelId};
 
 use super::loads::RequestId;
 use crate::{
     data_table::DataPeriod,
     forecasting::{ForecastChoice, ModelOption, SuiteStatus},
     leaderboard::SortKey,
+    performance::{Performance, Period, Source, Tab},
     plan_settings::VisitLength,
     planner::{RangeEnd, RangeKind},
     time_range::{AnalyticsRange, ChartRange, Step},
+    tray::TrayAction,
 };
 
 /// What the chart shows of one range.
@@ -41,18 +44,24 @@ pub enum ViewMode {
     Insights,
     /// When to go on one of the next seven days.
     Plan,
-    ModelData,
+    /// How good the forecasts are.
+    Forecasts,
+    /// Data repair and export.
+    Maintenance,
+    /// Every gym at a glance; picks the gym the other views show.
+    Gyms,
 }
 
 impl ViewMode {
     /// All views in sidebar order.
-    pub const ALL: [ViewMode; 6] = [
+    pub const ALL: [ViewMode; 7] = [
         ViewMode::Now,
         ViewMode::Week,
         ViewMode::Data,
         ViewMode::Insights,
         ViewMode::Plan,
-        ViewMode::ModelData,
+        ViewMode::Forecasts,
+        ViewMode::Maintenance,
     ];
 
     /// Page title shown in the header and sidebar.
@@ -63,7 +72,9 @@ impl ViewMode {
             ViewMode::Data => "Data",
             ViewMode::Insights => "Insights",
             ViewMode::Plan => "Plan",
-            ViewMode::ModelData => "Model & Data",
+            ViewMode::Forecasts => "Forecasts",
+            ViewMode::Maintenance => "Maintenance",
+            ViewMode::Gyms => "Gyms",
         }
     }
 
@@ -75,7 +86,9 @@ impl ViewMode {
             ViewMode::Data => "≡",
             ViewMode::Insights => "✦",
             ViewMode::Plan => "◷",
-            ViewMode::ModelData => "⚙",
+            ViewMode::Forecasts => "◈",
+            ViewMode::Maintenance => "⚙",
+            ViewMode::Gyms => "⌂",
         }
     }
 }
@@ -144,7 +157,8 @@ pub enum Message {
     ExportCsv,
     ExportCompleted(Result<String, AppError>),
     ClearExportStatus,
-    TrayCheck,
+    /// A tray click or menu entry.
+    Tray(TrayAction),
     WindowCloseRequested,
 
     RepairStartDateChanged(String),
@@ -155,10 +169,12 @@ pub enum Message {
 
     /// New rows for the forecasting history.
     ForecastHistoryLoaded(Result<Vec<OccupancyLog>, AppError>),
-    /// The forecast models' states, benchmark and selection.
-    SuiteStatusLoaded(Result<SuiteStatus, AppError>),
-    /// Every forecast the daemon published.
-    PublishedForecastLoaded(Result<Vec<LiveForecast>, AppError>),
+    /// The forecast models' states, benchmark and selection with their
+    /// version; `None` if unchanged since the version held.
+    SuiteStatusLoaded(Result<Option<(SuiteVersion, SuiteStatus)>, AppError>),
+    /// Every forecast the forecaster published, with its version; `None` if
+    /// unchanged since the version held.
+    PublishedForecastLoaded(Result<Option<(LiveForecastsVersion, Vec<LiveForecast>)>, AppError>),
     ForecastRunRequested,
     /// Which forecast the chart and the quiet hour use.
     ForecastChoiceSelected(ForecastChoice),
@@ -166,6 +182,18 @@ pub enum Message {
     OverlayAdded(ModelOption),
     OverlayRemoved(ModelOption),
     AccuracyLoaded(Result<Vec<HorizonAccuracy>, AppError>),
+
+    ForecastsTabSelected(Tab),
+    ForecastsPeriodSelected(Period),
+    /// The leaderboard shows the backtest's or the live forecasts' numbers.
+    LeaderboardSourceSelected(Source),
+    /// A model's name clicked: open its detail (again: close it).
+    ModelPicked(ModelId),
+    /// A day clicked on Misses & days: chart it (again: close it).
+    PerformanceDayPicked(NaiveDate),
+    /// The Forecasts tab's figures; applied only if `RequestId` is the
+    /// newest load.
+    PerformanceLoaded(RequestId, Result<Box<Performance>, AppError>),
 
     /// Quarter-hour averages of the last 28 days, for the Plan tab.
     PlanAveragesLoaded(Result<Vec<QuarterHourAverage>, AppError>),
@@ -178,6 +206,15 @@ pub enum Message {
     /// Result of comparing the database schema with this build.
     SchemaChecked(Result<SchemaStatus, AppError>),
     RetrySchemaCheck,
+
+    /// A load's result, with the gym it was loaded for.
+    ForGym(GymId, Box<Message>),
+    /// A gym card clicked: show that gym.
+    GymSelected(GymId),
+    /// Every gym's newest reading, for the overview.
+    GymsLoaded(Result<Vec<(GymId, OccupancyLog)>, AppError>),
+    /// Every gym's readings of today so far, for the overview's cards.
+    GymDaysLoaded(Result<Vec<(GymId, Vec<OccupancyLog>)>, AppError>),
 }
 
 impl Message {
@@ -196,9 +233,13 @@ impl Message {
             | Message::SuiteStatusLoaded(_)
             | Message::PublishedForecastLoaded(_)
             | Message::AccuracyLoaded(_)
+            | Message::PerformanceLoaded(..)
             | Message::FirstReadingLoaded(_)
             | Message::PlanAveragesLoaded(_)
-            | Message::DataLoaded(..) => true,
+            | Message::DataLoaded(..)
+            | Message::GymsLoaded(_)
+            | Message::GymDaysLoaded(_) => true,
+            Message::ForGym(_, inner) => inner.finishes_load(),
             Message::Tick
             | Message::FetchTick
             | Message::FetchAlignmentComplete
@@ -221,7 +262,7 @@ impl Message {
             | Message::DataScrolled { .. }
             | Message::ExportCsv
             | Message::ClearExportStatus
-            | Message::TrayCheck
+            | Message::Tray(_)
             | Message::WindowCloseRequested
             | Message::RepairStartDateChanged(_)
             | Message::RepairEndDateChanged(_)
@@ -231,11 +272,46 @@ impl Message {
             | Message::ForecastChoiceSelected(_)
             | Message::OverlayAdded(_)
             | Message::OverlayRemoved(_)
+            | Message::ForecastsTabSelected(_)
+            | Message::ForecastsPeriodSelected(_)
+            | Message::LeaderboardSourceSelected(_)
+            | Message::ModelPicked(_)
+            | Message::PerformanceDayPicked(_)
             | Message::PlanDaySelected(_)
             | Message::PlanLengthSelected(_)
             | Message::PlanRangeChanged(..)
             | Message::SchemaChecked(_)
-            | Message::RetrySchemaCheck => false,
+            | Message::RetrySchemaCheck
+            | Message::GymSelected(_) => false,
+        }
+    }
+
+    /// Whether this is a result loaded for a gym other than `current`, to
+    /// be dropped: the user switched gyms while it loaded. Results of
+    /// actions the user started (export, repair) and of the overview's
+    /// loads (every gym) always apply.
+    pub(crate) fn is_stale_for(&self, current: GymId) -> bool {
+        match self {
+            Message::ForGym(gym, inner) => {
+                *gym != current
+                    && inner.finishes_load()
+                    && !matches!(
+                        **inner,
+                        Message::ExportCompleted(_)
+                            | Message::RepairCompleted(_)
+                            | Message::GymsLoaded(_)
+                            | Message::GymDaysLoaded(_)
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    /// The message itself, without the gym it was loaded for.
+    pub(crate) fn without_gym(self) -> Message {
+        match self {
+            Message::ForGym(_, inner) => inner.without_gym(),
+            other => other,
         }
     }
 }
@@ -267,6 +343,7 @@ mod tests {
             Message::SuiteStatusLoaded(failed()),
             Message::PublishedForecastLoaded(failed()),
             Message::AccuracyLoaded(failed()),
+            Message::PerformanceLoaded(RequestId::default(), failed()),
             Message::FirstReadingLoaded(failed()),
             Message::PlanAveragesLoaded(failed()),
             Message::DataLoaded(RequestId::default(), failed()),
@@ -288,6 +365,11 @@ mod tests {
                 height: 0.0,
             },
             Message::PlanDaySelected(1),
+            Message::ForecastsTabSelected(Tab::Models),
+            Message::ForecastsPeriodSelected(Period::All),
+            Message::LeaderboardSourceSelected(Source::Live),
+            Message::ModelPicked(ModelId::Naive),
+            Message::PerformanceDayPicked(NaiveDate::MIN),
             Message::PlanLengthSelected(VisitLength::OneHour),
             Message::PlanRangeChanged(RangeKind::Workday, RangeEnd::Earliest, 17),
         ];
@@ -295,12 +377,49 @@ mod tests {
     }
 
     #[test]
-    fn test_plan_sits_between_insights_and_model_data() {
+    fn test_results_loaded_for_another_gym_are_stale() -> anyhow::Result<()> {
+        let (ffb, gauting) = (GymId::FUERSTENFELDBRUCK, GymId::new(4)?);
+        let for_gauting = |m: Message| Message::ForGym(gauting, Box::new(m));
+
+        assert!(for_gauting(Message::FetchCompleted(failed())).is_stale_for(ffb));
+        assert!(!for_gauting(Message::FetchCompleted(failed())).is_stale_for(gauting));
+        assert!(for_gauting(Message::AlertSettingsLoaded(failed())).is_stale_for(ffb));
+        // Results of actions the user started are always shown.
+        assert!(!for_gauting(Message::RepairCompleted(failed())).is_stale_for(ffb));
+        assert!(!for_gauting(Message::ExportCompleted(failed())).is_stale_for(ffb));
+        // So are the overview's loads, which cover every gym.
+        assert!(!for_gauting(Message::GymsLoaded(failed())).is_stale_for(ffb));
+        assert!(!Message::Tick.is_stale_for(ffb));
+
+        // A wrapped result still finishes its load.
+        assert!(for_gauting(Message::FetchCompleted(failed())).finishes_load());
+        assert!(!for_gauting(Message::Tick).finishes_load());
+        assert!(Message::GymsLoaded(failed()).finishes_load());
+        assert!(!Message::GymSelected(ffb).finishes_load());
+        Ok(())
+    }
+
+    #[test]
+    fn test_views_in_sidebar_order() {
         let titles: Vec<_> = ViewMode::ALL.iter().map(|m| m.title()).collect();
         assert_eq!(
             titles,
-            vec!["Now", "Week", "Data", "Insights", "Plan", "Model & Data"]
+            vec![
+                "Now",
+                "Week",
+                "Data",
+                "Insights",
+                "Plan",
+                "Forecasts",
+                "Maintenance"
+            ]
         );
+        assert_eq!(ViewMode::Gyms.title(), "Gyms");
+        assert!(
+            !ViewMode::ALL.contains(&ViewMode::Gyms),
+            "the overview has its own entry"
+        );
+        assert_eq!(ViewMode::Forecasts.icon(), "◈");
         assert_eq!(ViewMode::Plan.icon(), "◷");
     }
 }
